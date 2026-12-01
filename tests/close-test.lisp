@@ -56,6 +56,46 @@
            (ok (progn (close-event-loop eb el) t) "a second close is a no-op"))
       (setf (car release) t))))
 
+;;; #33: WAKE-CALL from other threads while CLOSE-EVENT-LOOP runs. Before
+;;; 0.2.5 a thread could pass the closed check and then uv_async_send on the
+;;; async handle that close had already freed. Now every late wake signals
+;;; EVENT-LOOP-ERROR, and nothing else.
+
+(deftest wake-call-racing-close-signals-event-loop-error
+  (let ((unexpected '())
+        (lock (bt:make-lock "race results")))
+    (dotimes (round 20)
+      (let* ((eb (make-libuv-backend))
+             (el (make-event-loop eb))
+             (go (list nil))
+             (threads
+               (loop for i below 4
+                     collect (bt:make-thread
+                              (lambda ()
+                                (%wait-for go 5)
+                                (loop repeat 2000
+                                      do (handler-case (wake-call eb el (lambda () nil))
+                                           (event-loop-error () (return))
+                                           (error (e)
+                                             (bt:with-lock-held (lock)
+                                               (push e unexpected))
+                                             (return)))))
+                              :name "wake-call racer"))))
+        (setf (car go) t)
+        (sleep 0.001)
+        (close-event-loop eb el)
+        (mapc #'bt:join-thread threads)))
+    (ok (null unexpected)
+        (format nil "only EVENT-LOOP-ERROR after close; ~D others, first: ~A"
+                (length unexpected) (first unexpected)))))
+
+(deftest wake-after-close-signals-event-loop-error
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb)))
+    (close-event-loop eb el)
+    (ok (signals (wake eb el) 'event-loop-error))
+    (ok (signals (wake-call eb el (lambda () nil)) 'event-loop-error))))
+
 (defun run-local ()
   "This repo's own tests (beside the shared conformance suite)."
   (rove:run-suite :event-backend-libuv/tests))

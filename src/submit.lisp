@@ -9,11 +9,11 @@ longer waits for running thunks, so one may finish after LOOP closed. Its
 hop back then fails; that failure, and the unhandled-error warning that
 follows it, are dropped: nobody is left to deliver to."
   (handler-bind ((warning (lambda (w)
-                            (when (libuv-loop-closed-p loop)
+                            (when (%loop-shut-p loop)
                               (muffle-warning w)))))
     (handler-case (funcall task)
       (error (e)
-        (unless (libuv-loop-closed-p loop)
+        (unless (%loop-shut-p loop)
           (error e))))))
 
 (defmethod submit ((backend libuv-backend) (loop libuv-loop) thunk
