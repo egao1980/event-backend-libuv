@@ -6,12 +6,12 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.4"
+  :version "0.2.5"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "egao1980"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel" "asdf-native")
-  :depends-on ("cffi" (:version "event-protocol" "0.2.2") "cl-stack-executors")
+  :depends-on ("cffi" "bordeaux-threads" (:version "event-protocol" "0.2.2") "cl-stack-executors")
   :serial t
   :pathname "src"
   ;; Prefer overlay grovel-cache/ (no CC). Local-dev falls back to grovel-file.
@@ -55,12 +55,12 @@
                 :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))
 
 (defsystem "event-backend-libuv/tests"
-  :depends-on ("event-backend-libuv" "event-protocol/conformance" "rove")
+  :depends-on ("event-backend-libuv" "event-protocol/conformance" "bordeaux-threads" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
                (:file "conformance")
-               ;; 0.2.4: closing with a busy SUBMIT
+               ;; 0.2.4: closing with a busy SUBMIT; 0.2.5: wakes racing close (#33)
                (:file "close-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :event-backend-libuv/tests :run-conformance)

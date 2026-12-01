@@ -15,9 +15,13 @@
 (defun %lookup (ptr)
   (gethash (%addr ptr) *uv-callbacks*))
 
+(defun %loop-shut-p (loop)
+  "True once CLOSE-LOOP has started on LOOP (closing) or finished (closed)."
+  (or (libuv-loop-closing-p loop) (libuv-loop-closed-p loop)))
+
 (defun %assert-loop-open (loop)
-  (when (libuv-loop-closed-p loop)
-    (error "libuv loop is closed"))
+  (when (%loop-shut-p loop)
+    (error 'event-loop-error :loop loop :message "libuv loop is closed"))
   loop)
 
 (defun %free-ptr (ptr)
@@ -83,6 +87,11 @@
    (async :initarg :async :reader libuv-loop-async)
    (wake-queue :initform nil :accessor libuv-loop-wake-queue)
    (closed :initform nil :accessor libuv-loop-closed-p)
+   ;; #33: CLOSE-LOOP sets CLOSING under STATE-LOCK before it closes the
+   ;; async handle; WAKE checks it and calls uv_async_send under the same
+   ;; lock, so no thread touches the handle once closing has begun.
+   (closing :initform nil :accessor libuv-loop-closing-p)
+   (state-lock :initform (bt:make-lock "libuv-loop state") :reader libuv-loop-state-lock)
    (submit-pool :initform nil :accessor libuv-loop-submit-pool)))
 
 (defclass libuv-handle (event-handle)
@@ -327,8 +336,10 @@ never run."
     handle))
 
 (defmethod wake ((backend libuv-backend) (loop libuv-loop))
-  (%assert-loop-open loop)
-  (%check (uv-async-send (libuv-loop-async loop)) "uv_async_send")
+  "Thread-safe. Signals EVENT-LOOP-ERROR once LOOP is closing or closed."
+  (bt:with-lock-held ((libuv-loop-state-lock loop))
+    (%assert-loop-open loop)
+    (%check (uv-async-send (libuv-loop-async loop)) "uv_async_send"))
   loop)
 
 (defmethod wake-call ((backend libuv-backend) (loop libuv-loop) function)
@@ -353,9 +364,13 @@ never run."
   "Release LOOP after RUN has returned: cancel its pending timer / idle / poll
    handles (their callbacks do not run), close the wake handle, drain the
    uv_close callbacks and uv_loop_close it, which frees the kqueue / epoll
-   descriptor. Idempotent."
+   descriptor. Idempotent. From its start, WAKE and WAKE-CALL from any thread
+   signal EVENT-LOOP-ERROR (#33)."
   (%shutdown-submit-pool loop)
   (unless (libuv-loop-closed-p loop)
+    ;; Taking the lock waits out a WAKE that is inside uv_async_send.
+    (bt:with-lock-held ((libuv-loop-state-lock loop))
+      (setf (libuv-loop-closing-p loop) t))
     (let ((backend (event-loop-backend loop))
           (async (libuv-loop-async loop))
           (ptr (libuv-loop-ptr loop)))
