@@ -1,0 +1,178 @@
+(in-package #:event-backend-libuv/tests)
+
+;;; #39: the wake handle is unref'd, so before 0.2.7 a default RUN on a loop
+;;; with nothing but a queued WAKE-CALL returned without running it.
+
+(deftest wake-queued-before-run-is-delivered
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (ran 0))
+    (unwind-protect
+         (progn
+           (wake-call eb el (lambda () (incf ran)))
+           (run eb el)
+           (ok (= ran 1) (format nil "a default run delivers it (ran ~D)" ran)))
+      (close-event-loop eb el))))
+
+(deftest submit-callback-queued-before-run-is-delivered
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (got nil))
+    (unwind-protect
+         (progn
+           ;; Synchronous executor: the hop back is queued before RUN.
+           (submit eb el (lambda () :done)
+                   :callback (lambda (v) (setf got v))
+                   :executor (lambda (task) (funcall task)))
+           (run eb el)
+           (ok (eq got :done) "the completion callback runs"))
+      (close-event-loop eb el))))
+
+(deftest wake-from-another-thread-while-run-is-active
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (order '()))
+    (unwind-protect
+         (progn
+           ;; A wake made (and finished) by another thread from inside a
+           ;; callback, with nothing else left on the loop.
+           (defer eb el
+             (lambda ()
+               (push :defer order)
+               (bt:join-thread
+                (bt:make-thread
+                 (lambda ()
+                   (wake-call eb el (lambda () (push :wake order))))
+                 :name "waker"))))
+           (run eb el)
+           (ok (equal (reverse order) '(:defer :wake))
+               (format nil "the late wake runs in the same run: ~S" (reverse order)))
+           ;; A wake from another thread while a timer keeps the loop busy.
+           (setf order '())
+           (sleep* eb el 0.3 :callback (lambda () (push :timer order)))
+           (let ((waker (bt:make-thread
+                         (lambda ()
+                           (sleep 0.05)
+                           (wake-call eb el (lambda () (push :wake order))))
+                         :name "waker")))
+             (run eb el)
+             (bt:join-thread waker))
+           (ok (equal (reverse order) '(:wake :timer))
+               (format nil "wake runs before the timer: ~S" (reverse order))))
+      (close-event-loop eb el))))
+
+(deftest stop-still-ends-a-default-run-with-wakes-queued
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (ran '()))
+    (unwind-protect
+         (progn
+           (wake-call eb el (lambda ()
+                              (push 1 ran)
+                              (stop eb el)
+                              (wake-call eb el (lambda () (push 2 ran)))))
+           (run eb el)
+           (ok (equal ran '(1)) (format nil "stop wins: ~S" ran))
+           (run eb el)
+           (ok (equal ran '(2 1)) (format nil "the next run delivers the rest: ~S" ran)))
+      (close-event-loop eb el))))
+
+;;; http-backend-async#105: one long-lived loop (RUN :STOP-WHEN-IDLE NIL on
+;;; a pump thread) takes work from many threads through WAKE-CALL. Every
+;;; callback runs exactly once.
+
+(defparameter *wakers* 8)
+(defparameter *wakes-per-thread* 500)
+
+(defun %shared-loop-round (eb &key (stop-when-idle nil))
+  (let* ((el (make-event-loop eb))
+         (n (* *wakers* *wakes-per-thread*))
+         (counts (make-array n :initial-element 0))
+         (go (list nil))
+         (done-lock (bt:make-lock "done"))
+         (done 0)
+         pump)
+    (unwind-protect
+         (progn
+           ;; Prime it the way the shared I/O group does.
+           (wake-call eb el (lambda ()))
+           (setf pump (bt:make-thread
+                       (lambda ()
+                         (if stop-when-idle
+                             ;; Busy loop: a long timer keeps a default run alive.
+                             (let ((h (sleep* eb el 60 :callback (lambda ()))))
+                               (wake-call eb el (lambda () nil))
+                               (run eb el)
+                               (cancel eb h))
+                             (run eb el :stop-when-idle nil)))
+                       :name "pump"))
+           (let ((wakers
+                   (loop for w below *wakers*
+                         collect (let ((w w))
+                                   (bt:make-thread
+                                    (lambda ()
+                                      (%wait-for go 5)
+                                      (dotimes (i *wakes-per-thread*)
+                                        (let ((id (+ (* w *wakes-per-thread*) i)))
+                                          (wake-call eb el
+                                                     (lambda ()
+                                                       (incf (aref counts id))
+                                                       (when (= (bt:with-lock-held (done-lock)
+                                                                  (incf done))
+                                                                n)
+                                                         (stop eb el)))))))
+                                    :name "waker")))))
+             (setf (car go) t)
+             (mapc #'bt:join-thread wakers))
+           (bt:join-thread pump)
+           counts)
+      (when (and pump (bt:thread-alive-p pump))
+        (ignore-errors (wake-call eb el (lambda () (stop eb el))))
+        (bt:join-thread pump))
+      (close-event-loop eb el))))
+
+(deftest many-threads-wake-call-one-running-loop
+  (let ((eb (make-libuv-backend)))
+    (dolist (stop-when-idle '(nil t))
+      (let ((counts (%shared-loop-round eb :stop-when-idle stop-when-idle)))
+        (ok (every (lambda (c) (= c 1)) counts)
+            (format nil "stop-when-idle ~A: every callback once (~D missing, ~D repeated)"
+                    stop-when-idle
+                    (count 0 counts)
+                    (count-if (lambda (c) (> c 1)) counts)))))))
+
+;;; #40: SUBMIT to a closed loop ran the thunk (or made a new worker pool)
+;;; and dropped its callback. Now it signals EVENT-LOOP-ERROR first.
+
+(deftest submit-to-closed-loop-signals
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (ran 0)
+         (executed 0))
+    (close-event-loop eb el)
+    (ok (signals (submit eb el (lambda () (incf ran))) 'event-loop-error)
+        "default executor")
+    (ok (null (event-backend-libuv::libuv-loop-submit-pool el))
+        "no worker pool is made")
+    (ok (signals (submit eb el (lambda () (incf ran))
+                         :executor (lambda (task) (incf executed) (funcall task)))
+                 'event-loop-error)
+        "caller's executor")
+    (ok (and (zerop ran) (zerop executed)) "neither the thunk nor the executor ran")))
+
+(deftest submit-to-closing-loop-signals
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (ran 0))
+    (unwind-protect
+         (progn
+           ;; CLOSE-EVENT-LOOP sets CLOSING first.
+           (setf (event-backend-libuv::libuv-loop-closing-p el) t)
+           (ok (signals (submit eb el (lambda () (incf ran))) 'event-loop-error))
+           (ok (signals (submit eb el (lambda () (incf ran))
+                                :executor (lambda (task) (funcall task)))
+                        'event-loop-error))
+           (ok (null (event-backend-libuv::libuv-loop-submit-pool el)))
+           (ok (zerop ran)))
+      (setf (event-backend-libuv::libuv-loop-closing-p el) nil)
+      (close-event-loop eb el))))

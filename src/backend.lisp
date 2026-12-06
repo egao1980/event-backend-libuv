@@ -107,18 +107,28 @@
    ;; lock, so no thread touches the handle once closing has begun.
    (closing :initform nil :accessor libuv-loop-closing-p)
    (state-lock :initform (bt:make-lock "libuv-loop state") :reader libuv-loop-state-lock)
-   (submit-pool :initform nil :accessor libuv-loop-submit-pool)))
+   (submit-pool :initform nil :accessor libuv-loop-submit-pool)
+   ;; #39: a default RUN refs the (normally unref'd) wake handle while
+   ;; wake callbacks are queued; the async callback drops the ref once the
+   ;; queue is empty. Loop thread only.
+   (wake-ref :initform nil :accessor libuv-loop-wake-ref-p)
+   ;; Set by STOP, read and cleared when uv_run returns.
+   (stop-requested :initform nil :accessor libuv-loop-stop-requested-p)))
 
 (defclass libuv-handle (event-handle)
   ((ptr :initarg :ptr :reader libuv-handle-ptr)
    (kind :initarg :kind :reader libuv-handle-kind)))
 
 (defun %ensure-submit-pool (loop)
-  (or (libuv-loop-submit-pool loop)
-      (setf (libuv-loop-submit-pool loop)
-            (make-thread-pool
-             :name (format nil "event-submit-~A"
-                           (backend-name (event-loop-backend loop)))))))
+  "LOOP's submit pool, made on first use. #40: under STATE-LOCK, so a pool is
+never made once CLOSE-LOOP has begun (it sets CLOSING under the same lock)."
+  (bt:with-lock-held ((libuv-loop-state-lock loop))
+    (%assert-loop-open loop)
+    (or (libuv-loop-submit-pool loop)
+        (setf (libuv-loop-submit-pool loop)
+              (make-thread-pool
+               :name (format nil "event-submit-~A"
+                             (backend-name (event-loop-backend loop))))))))
 
 (defun %shutdown-submit-pool (loop)
   "Stop LOOP's submit pool without joining it (0.2.4): idle workers exit, a
@@ -190,7 +200,13 @@ never run."
       (dolist (fn (nreverse (%steal-wake-queue loop)))
         (handler-case (funcall fn)
           (error (e)
-            (warn "wake callback error: ~A" e)))))))
+            (warn "wake callback error: ~A" e))))
+      ;; #39: queue drained; a default RUN may go idle again. A wake pushed
+      ;; meanwhile is caught by RUN's check after uv_run returns.
+      (when (and (libuv-loop-wake-ref-p loop)
+                 (null (libuv-loop-wake-queue loop)))
+        (setf (libuv-loop-wake-ref-p loop) nil)
+        (uv-unref handle)))))
 
 (defcallback %uv-poll-cb :void ((handle :pointer) (status :int) (events :int))
   ;; event-protocol IO callback contract: (STATUS &optional CODE). Success is
@@ -238,21 +254,46 @@ never run."
         (%free-ptr loop-ptr)
         (%free-ptr async-ptr)))))
 
+(defun %uv-run-default (loop ptr)
+  "uv_run LOOP in DEFAULT mode. True when it returned because of STOP."
+  (let ((stopped nil))
+    (unwind-protect (%uv-run loop ptr +uv-run-default+)
+      (setf stopped (shiftf (libuv-loop-stop-requested-p loop) nil)))
+    stopped))
+
 (defmethod run ((backend libuv-backend) (loop libuv-loop) &key (stop-when-idle t))
+  "STOP-WHEN-IDLE (default): return when no timer, idle or poll handle is
+left and no WAKE-CALL callback is queued (#39), or on STOP. NIL: run until
+STOP; the wake handle keeps the loop alive."
   (%assert-loop-open loop)
   (with-event-loop-var (loop)
     (let ((ptr (libuv-loop-ptr loop))
           (async (libuv-loop-async loop)))
-      (unless stop-when-idle
-        (uv-ref async))
-      (unwind-protect
-           (%uv-run loop ptr +uv-run-default+)
-        (unless stop-when-idle
-          (uv-unref async)))))
+      (if stop-when-idle
+          ;; The wake handle is unref'd, so libuv alone would call a loop
+          ;; with only queued wake callbacks idle. Ref it while any are
+          ;; queued; re-check after uv_run for a wake that raced its return.
+          (unwind-protect
+               (loop
+                 (when (and (libuv-loop-wake-queue loop)
+                            (not (libuv-loop-wake-ref-p loop)))
+                   (setf (libuv-loop-wake-ref-p loop) t)
+                   (uv-ref async))
+                 (when (or (%uv-run-default loop ptr)
+                           (null (libuv-loop-wake-queue loop)))
+                   (return)))
+            (when (libuv-loop-wake-ref-p loop)
+              (setf (libuv-loop-wake-ref-p loop) nil)
+              (uv-unref async)))
+          (progn
+            (uv-ref async)
+            (unwind-protect (%uv-run-default loop ptr)
+              (uv-unref async))))))
   loop)
 
 (defmethod stop ((backend libuv-backend) (loop libuv-loop))
   (%assert-loop-open loop)
+  (setf (libuv-loop-stop-requested-p loop) t)
   (uv-stop (libuv-loop-ptr loop))
   loop)
 
@@ -389,11 +430,12 @@ never run."
    uv_close callbacks and uv_loop_close it, which frees the kqueue / epoll
    descriptor. Idempotent. From its start, WAKE and WAKE-CALL from any thread
    signal EVENT-LOOP-ERROR (#33)."
-  (%shutdown-submit-pool loop)
   (unless (libuv-loop-closed-p loop)
-    ;; Taking the lock waits out a WAKE that is inside uv_async_send.
+    ;; Taking the lock waits out a WAKE that is inside uv_async_send, and a
+    ;; SUBMIT making the pool (#40): none is made after this.
     (bt:with-lock-held ((libuv-loop-state-lock loop))
       (setf (libuv-loop-closing-p loop) t))
+    (%shutdown-submit-pool loop)
     (let ((backend (event-loop-backend loop))
           (async (libuv-loop-async loop))
           (ptr (libuv-loop-ptr loop)))

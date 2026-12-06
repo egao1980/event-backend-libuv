@@ -18,6 +18,9 @@ follows it, are dropped: nobody is left to deliver to."
 
 (defmethod submit ((backend libuv-backend) (loop libuv-loop) thunk
                    &key callback error-callback executor)
+  "#40: signals EVENT-LOOP-ERROR once LOOP is closing or closed, before any
+pool is made or EXECUTOR is called."
+  (%assert-loop-open loop)
   (let ((run (or executor (executor-runner (%ensure-submit-pool loop)))))
     (call-next-method backend loop thunk
                       :callback callback
