@@ -38,6 +38,14 @@ error, and its owner never completes
 
 `submit` with no `:executor` uses a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool (not `uv_queue_work`). Pass a function of one thunk to override. `close-event-loop` does not wait for a thunk that is still running (0.2.4): the pool stops, the thunk finishes on its own, and its callback is dropped because the loop is closed. Queued thunks that had not started never run.
 
+## Threads
+
+One loop per thread; any number of threads may each run their own loop at
+once (0.2.6, [#31](https://github.com/egao1980/event-backend-libuv/issues/31)).
+Handle entries live on the loop object, not in process-global tables. Drive a
+given loop from one thread at a time; other threads reach it with `wake` /
+`wake-call`.
+
 ## Overlay
 
 ```bash

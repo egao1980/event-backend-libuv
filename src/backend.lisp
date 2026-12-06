@@ -1,19 +1,33 @@
 (in-package #:event-backend-libuv)
 
-(defvar *uv-callbacks* (make-hash-table :test #'eql))
-(defvar *uv-closing* (make-hash-table :test #'eql))
+;;; #31: handle entries live on their LIBUV-LOOP (CALLBACKS / CLOSING
+;;; tables), never in process-global tables. A loop is driven by one thread
+;;; at a time; every uv_run goes through %UV-RUN, which binds *UV-LOOP*, so a
+;;; libuv callback finds its loop's tables in its own thread's binding. No
+;;; lock, nothing shared between loops on different threads.
+
+(defvar *uv-loop* nil
+  "The LIBUV-LOOP whose uv_run is on this thread's stack (bound by %UV-RUN).")
 
 (defun %addr (ptr) (pointer-address ptr))
 
-(defun %register (ptr kind data)
-  (setf (gethash (%addr ptr) *uv-callbacks*) (cons kind data))
+(defun %uv-run (loop ptr mode)
+  "uv_run LOOP's PTR in MODE with *UV-LOOP* bound, for the callbacks."
+  (let ((*uv-loop* loop))
+    (uv-run ptr mode)))
+
+(defun %register (loop ptr kind data)
+  (setf (gethash (%addr ptr) (libuv-loop-callbacks loop)) (cons kind data))
   ptr)
 
-(defun %unregister (ptr)
-  (remhash (%addr ptr) *uv-callbacks*))
+(defun %unregister (loop ptr)
+  (remhash (%addr ptr) (libuv-loop-callbacks loop)))
 
-(defun %lookup (ptr)
-  (gethash (%addr ptr) *uv-callbacks*))
+(defun %lookup (loop ptr)
+  (and loop (gethash (%addr ptr) (libuv-loop-callbacks loop))))
+
+(defun %closing-p (loop ptr)
+  (and loop (gethash (%addr ptr) (libuv-loop-closing-handles loop))))
 
 (defun %loop-shut-p (loop)
   "True once CLOSE-LOOP has started on LOOP (closing) or finished (closed)."
@@ -53,27 +67,23 @@
             return function))
   (push function (libuv-loop-wake-queue loop)))
 
-(defun %abort-handle (ptr)
+(defun %abort-handle (loop ptr)
+  "Undo a half-made handle PTR of LOOP (its init or start failed)."
   (when (and (pointerp ptr) (not (null-pointer-p ptr)))
-    (let ((entry (%lookup ptr)))
+    (let ((entry (%lookup loop ptr)))
       (if entry
-          (let* ((eh (getf (cdr entry) :event-handle))
-                 (loop (or (getf (cdr entry) :loop)
-                           (when eh (slot-value eh 'loop))))
-                 (loop-ptr (and loop (libuv-loop-ptr loop))))
+          (let ((eh (getf (cdr entry) :event-handle))
+                (loop-ptr (libuv-loop-ptr loop)))
             (when eh
               (setf (slot-value eh 'ptr) (null-pointer)))
-            (%close-handle ptr)
-            (when (and loop (not (libuv-loop-closed-p loop))
+            (%close-handle loop ptr)
+            (when (and (not (libuv-loop-closed-p loop))
                        loop-ptr (not (null-pointer-p loop-ptr)))
-              (let ((addr (%addr ptr)))
-                (dotimes (i 64)
-                  (unless (gethash addr *uv-closing*)
-                    (return))
-                  (uv-run loop-ptr +uv-run-once+)))))
-          (progn
-            (%unregister ptr)
-            (%free-ptr ptr))))))
+              (dotimes (i 64)
+                (unless (%closing-p loop ptr)
+                  (return))
+                (%uv-run loop loop-ptr +uv-run-once+))))
+          (%free-ptr ptr)))))
 
 (defclass libuv-backend (event-backend)
   ()
@@ -86,6 +96,11 @@
   ((ptr :initarg :ptr :reader libuv-loop-ptr)
    (async :initarg :async :reader libuv-loop-async)
    (wake-queue :initform nil :accessor libuv-loop-wake-queue)
+   ;; #31: handle address -> (kind . plist), and handles in uv_close. Owned
+   ;; by the thread driving the loop.
+   (callbacks :initform (make-hash-table :test #'eql) :reader libuv-loop-callbacks)
+   (closing-handles :initform (make-hash-table :test #'eql)
+                    :reader libuv-loop-closing-handles)
    (closed :initform nil :accessor libuv-loop-closed-p)
    ;; #33: CLOSE-LOOP sets CLOSING under STATE-LOCK before it closes the
    ;; async handle; WAKE checks it and calls uv_async_send under the same
@@ -116,13 +131,15 @@ never run."
       (setf (libuv-loop-submit-pool loop) nil))))
 
 (defcallback %uv-close-cb :void ((handle :pointer))
-  (let ((entry (%lookup handle)))
+  (let* ((loop *uv-loop*)
+         (entry (%lookup loop handle)))
     (when entry
       (let ((eh (getf (cdr entry) :event-handle)))
         (when eh
-          (setf (slot-value eh 'ptr) (null-pointer))))))
-  (remhash (%addr handle) *uv-closing*)
-  (%unregister handle)
+          (setf (slot-value eh 'ptr) (null-pointer)))))
+    (when loop
+      (remhash (%addr handle) (libuv-loop-closing-handles loop))
+      (%unregister loop handle)))
   (foreign-free handle))
 
 (defun %cb (name)
@@ -130,15 +147,17 @@ never run."
    load-time-value, which blows up FASL load with Undefined callback."
   (cffi-sys:%callback name))
 
-(defun %close-handle (ptr)
+(defun %close-handle (loop ptr)
   (when (and (pointerp ptr) (not (null-pointer-p ptr)))
-    (let ((addr (%addr ptr)))
-      (unless (gethash addr *uv-closing*)
-        (setf (gethash addr *uv-closing*) t)
+    (let ((addr (%addr ptr))
+          (closing (libuv-loop-closing-handles loop)))
+      (unless (gethash addr closing)
+        (setf (gethash addr closing) t)
         (uv-close ptr (%cb '%uv-close-cb))))))
 
 (defcallback %uv-timer-cb :void ((handle :pointer))
-  (let ((entry (%lookup handle)))
+  (let* ((loop *uv-loop*)
+         (entry (%lookup loop handle)))
     (when entry
       (let* ((data (cdr entry))
              (fn (getf data :fn))
@@ -148,10 +167,11 @@ never run."
              (when (and fn eh (not (event-handle-canceled-p eh)))
                (handler-case (funcall fn)
                  (error (e) (warn "timer callback error: ~A" e))))
-          (%close-handle handle))))))
+          (%close-handle loop handle))))))
 
 (defcallback %uv-idle-cb :void ((handle :pointer))
-  (let ((entry (%lookup handle)))
+  (let* ((loop *uv-loop*)
+         (entry (%lookup loop handle)))
     (when entry
       (let* ((data (cdr entry))
              (fn (getf data :fn))
@@ -161,23 +181,24 @@ never run."
              (when (and fn eh (not (event-handle-canceled-p eh)))
                (handler-case (funcall fn)
                  (error (e) (warn "idle callback error: ~A" e))))
-          (%close-handle handle))))))
+          (%close-handle loop handle))))))
 
 (defcallback %uv-async-cb :void ((handle :pointer))
-  (let ((entry (%lookup handle)))
+  (let* ((loop *uv-loop*)
+         (entry (%lookup loop handle)))
     (when entry
-      (let ((loop (getf (cdr entry) :loop)))
-        (dolist (fn (nreverse (%steal-wake-queue loop)))
-          (handler-case (funcall fn)
-            (error (e)
-              (warn "wake callback error: ~A" e))))))))
+      (dolist (fn (nreverse (%steal-wake-queue loop)))
+        (handler-case (funcall fn)
+          (error (e)
+            (warn "wake callback error: ~A" e)))))))
 
 (defcallback %uv-poll-cb :void ((handle :pointer) (status :int) (events :int))
   ;; event-protocol IO callback contract: (STATUS &optional CODE). Success is
   ;; (:OK); a failed poll (STATUS < 0, a UV_E* code; on Unix POLLERR arrives
   ;; as UV_EBADF and libuv has already stopped the poll) is (:ERROR STATUS).
   (declare (ignore events))
-  (let ((entry (%lookup handle)))
+  (let* ((loop *uv-loop*)
+         (entry (%lookup loop handle)))
     (when entry
       (let* ((data (cdr entry))
              (fn (getf data :fn))
@@ -208,7 +229,7 @@ never run."
              (%check (uv-async-init loop-ptr async-ptr (%cb '%uv-async-cb))
                      "uv_async_init")
              (uv-unref async-ptr)
-             (%register async-ptr :async (list :loop loop))
+             (%register loop async-ptr :async (list :loop loop))
              (setf done t)
              loop))
       (unless done
@@ -225,7 +246,7 @@ never run."
       (unless stop-when-idle
         (uv-ref async))
       (unwind-protect
-           (uv-run ptr +uv-run-default+)
+           (%uv-run loop ptr +uv-run-default+)
         (unless stop-when-idle
           (uv-unref async)))))
   loop)
@@ -243,12 +264,12 @@ never run."
     (unwind-protect
          (progn
            (%check (uv-idle-init (libuv-loop-ptr loop) ptr) "uv_idle_init")
-           (%register ptr :idle (list :fn function :event-handle eh))
+           (%register loop ptr :idle (list :fn function :event-handle eh))
            (%check (uv-idle-start ptr (%cb '%uv-idle-cb)) "uv_idle_start")
            (setf done t)
            eh)
       (unless done
-        (%abort-handle ptr)))))
+        (%abort-handle loop ptr)))))
 
 (defmethod sleep* ((backend libuv-backend) (loop libuv-loop) seconds &key callback)
   (%assert-loop-open loop)
@@ -260,28 +281,29 @@ never run."
     (unwind-protect
          (progn
            (%check (uv-timer-init (libuv-loop-ptr loop) ptr) "uv_timer_init")
-           (%register ptr :timer (list :fn fn :event-handle eh))
+           (%register loop ptr :timer (list :fn fn :event-handle eh))
            (%check (uv-timer-start ptr (%cb '%uv-timer-cb) ms 0) "uv_timer_start")
            (setf done t)
            eh)
       (unless done
-        (%abort-handle ptr)))))
+        (%abort-handle loop ptr)))))
 
 (defmethod cancel ((backend libuv-backend) (handle libuv-handle))
   (call-next-method)
-  (let ((ptr (libuv-handle-ptr handle)))
+  (let ((ptr (libuv-handle-ptr handle))
+        (loop (event-handle-loop handle)))
     ;; Idempotent: timer/idle callbacks already uv_close + free the handle.
     ;; Never uv_*_stop a handle already in uv_close — libuv asserts
     ;; (uv_poll_stop: !uv__is_closing) which abort()s past ignore-errors.
-    (let ((entry (%lookup ptr))
+    (let ((entry (%lookup loop ptr))
           (addr (and (pointerp ptr) (not (null-pointer-p ptr)) (%addr ptr))))
       (when (and addr entry (eq handle (getf (cdr entry) :event-handle))
-                 (not (gethash addr *uv-closing*)))
+                 (not (%closing-p loop ptr)))
         (case (libuv-handle-kind handle)
           (:timer (ignore-errors (uv-timer-stop ptr)))
           (:idle (ignore-errors (uv-idle-stop ptr)))
           (:poll (ignore-errors (uv-poll-stop ptr))))
-        (%close-handle ptr))))
+        (%close-handle loop ptr))))
   handle)
 
 
@@ -304,12 +326,12 @@ never run."
     (unwind-protect
          (progn
            (%check (uv-poll-init-fd (libuv-loop-ptr loop) ptr fd) "uv_poll_init")
-           (%register ptr :poll (list :fn callback :event-handle eh))
+           (%register loop ptr :poll (list :fn callback :event-handle eh))
            (%check (uv-poll-start ptr events (%cb '%uv-poll-cb)) "uv_poll_start")
            (setf done t)
            eh)
       (unless done
-        (%abort-handle ptr)))))
+        (%abort-handle loop ptr)))))
 
 (defmethod update-io ((backend libuv-backend) (handle libuv-handle) direction
                       &key (callback nil callbackp))
@@ -320,12 +342,13 @@ never run."
   (when (event-handle-canceled-p handle)
     (error 'event-canceled :handle handle :message "update-io on canceled handle"))
   (let* ((ptr (libuv-handle-ptr handle))
-         (entry (%lookup ptr))
+         (loop (event-handle-loop handle))
+         (entry (%lookup loop ptr))
          (events (%uv-poll-events direction)))
     (unless (and (pointerp ptr) (not (null-pointer-p ptr)) entry)
       (error 'event-io-error :message "update-io: poll handle not registered"
              :handle handle))
-    (when (gethash (%addr ptr) *uv-closing*)
+    (when (%closing-p loop ptr)
       (error 'event-io-error :message "update-io: poll handle is closing"
              :handle handle))
     (when callbackp
@@ -355,9 +378,9 @@ never run."
     (maphash (lambda (addr entry)
                (declare (ignore addr))
                (let ((eh (getf (cdr entry) :event-handle)))
-                 (when (and eh (eq (event-handle-loop eh) loop))
+                 (when eh
                    (push eh handles))))
-             *uv-callbacks*)
+             (libuv-loop-callbacks loop))
     handles))
 
 (defun close-loop (loop)
@@ -376,11 +399,11 @@ never run."
           (ptr (libuv-loop-ptr loop)))
       (dolist (eh (%loop-event-handles loop))
         (ignore-errors (cancel backend eh)))
-      (ignore-errors (%close-handle async))
+      (ignore-errors (%close-handle loop async))
       ;; uv_close is async: NOWAIT runs the close callbacks without blocking
       ;; on a handle that is still active (ONCE would wait for it).
       (dotimes (i 64)
-        (uv-run ptr +uv-run-nowait+)
+        (%uv-run loop ptr +uv-run-nowait+)
         (when (zerop (uv-loop-close ptr))
           (foreign-free ptr)
           (setf (libuv-loop-closed-p loop) t
