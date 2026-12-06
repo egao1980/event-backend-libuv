@@ -1,0 +1,38 @@
+;;; cl-repo.lock -- auto-generated, do not edit
+((:system "alexandria" :version "1.0.1" :index-digest
+  "sha256:bf8a088cb72d10749fba2ad60f9896e47b2e7dd93a2bd590ff02bf214d04ed09"
+  :registry "https://ghcr.io")
+ (:system "asdf-native" :version "0.3.2" :index-digest
+  "sha256:50e69668c26c7e9a1692bf8b2afcac29d3508d68f6703977edb2995d53a060c5"
+  :registry "https://ghcr.io")
+ (:system "bordeaux-threads" :version "0.9.4" :index-digest
+  "sha256:d8a0e4c91b78100a7b11595c2b954ab34c0ed2650686bedf5ee3b6b6fcb446f3"
+  :registry "https://ghcr.io")
+ (:system "cffi" :version "0.24.1" :index-digest
+  "sha256:220221154c70c974710bfd54db83e834b7573a542710519229623c1cbbf17a2e"
+  :registry "https://ghcr.io")
+ (:system "cffi-grovel" :version "0.24.1" :index-digest
+  "sha256:1d1df9a361d658135ae6a2381b53201724b478b418050c0f7d3ec785b077a8fe"
+  :registry "https://ghcr.io")
+ (:system "cl-ppcre" :version "2.1.2" :index-digest
+  "sha256:87838d0bb421286e3e8797b5068f45750d1ff9c529af2758b5349731ea55ccdb"
+  :registry "https://ghcr.io")
+ (:system "cl-stack-executors" :version "0.2.0" :index-digest
+  "sha256:074ef2b0c87fac2e1e7f3d6e456470d63431491ec49330c1b1cd340093bf6e31"
+  :registry "https://ghcr.io")
+ (:system "dissect" :version "1.0.0" :index-digest
+  "sha256:ad260c48c9d7e7551f83c25d859ac1ad1c708e24c11ef727ddc675658f1b1d2c"
+  :registry "https://ghcr.io")
+ (:system "event-protocol" :version "0.3.1" :index-digest
+  "sha256:eadfc81c9f961228f1f3c043e75d0976e9c2d95fc487b955879cd4fe2e2c7f16"
+  :registry "https://ghcr.io")
+ (:system "rove" :version "0.12.1" :index-digest
+  "sha256:f7d536c18f0f80353ab8aa555fd58a2069c8386fc97c3b771ce7b6711a67786b"
+  :registry "https://ghcr.io")
+ (:system "trivial-gray-streams" :version "2.1" :index-digest
+  "sha256:3e24b9712a66f2325b95c553d2da0e975a3646751bb061076e1b3248e22a3534"
+  :registry "https://ghcr.io"))
+;;; the project files this lock was resolved from
+(:inputs
+ (("event-backend-libuv.asd"
+   "sha256:f3fa5384f2a939cc534fd524565e7213f5f70500a3fa56729056e5bb502b8428")))
