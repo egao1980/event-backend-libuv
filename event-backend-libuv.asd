@@ -6,7 +6,7 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.6"
+  :version "0.2.7"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "egao1980"
   :license "MIT"
@@ -63,7 +63,10 @@
                ;; 0.2.4: closing with a busy SUBMIT; 0.2.5: wakes racing close (#33)
                (:file "close-test")
                ;; 0.2.6: loops on many threads at once (#31)
-               (:file "threads-test"))
+               (:file "threads-test")
+               ;; 0.2.7: queued wakes keep a default run going (#39);
+               ;; SUBMIT to a closed loop signals (#40)
+               (:file "wake-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :event-backend-libuv/tests :run-conformance)
                       (error "event-protocol/conformance failed against libuv"))

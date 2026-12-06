@@ -38,12 +38,21 @@ error, and its owner never completes
 
 `submit` with no `:executor` uses a per-loop [`cl-stack-executors`](https://github.com/egao1980/cl-stack-executors) thread pool (not `uv_queue_work`). Pass a function of one thunk to override. `close-event-loop` does not wait for a thunk that is still running (0.2.4): the pool stops, the thunk finishes on its own, and its callback is dropped because the loop is closed. Queued thunks that had not started never run.
 
+`submit` to a closing or closed loop signals `event-loop-error` before it makes a
+pool or calls the executor (0.2.7, [#40](https://github.com/egao1980/event-backend-libuv/issues/40)).
+
 ## Threads
 
 One loop per thread; any number of threads may each run their own loop at
 once (0.2.6, [#31](https://github.com/egao1980/event-backend-libuv/issues/31)).
 Handle entries live on the loop object, not in process-global tables. Drive a
 given loop from one thread at a time; other threads reach it with `wake` /
+`wake-call`.
+
+A default `run` (`:stop-when-idle t`) counts queued `wake-call` callbacks as
+work: it returns only once they have run, or on `stop` (0.2.7,
+[#39](https://github.com/egao1980/event-backend-libuv/issues/39)). A long-lived
+loop shared by many threads runs with `:stop-when-idle nil` and takes work by
 `wake-call`.
 
 ## Overlay
