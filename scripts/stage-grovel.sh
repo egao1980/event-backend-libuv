@@ -3,7 +3,9 @@
 # Usage: ./scripts/stage-grovel.sh event-backend-libuv
 # Loads event-protocol via cl-repository-client (OCI), not sibling checkout /
 # fragile CL_SOURCE_REGISTRY path discovery (Windows).
-# Expects .cl-repository/ checkout beside this repo (publish/test CI).
+# Client tree: $CL_REPOSITORY_DEST (setup-lisp / setup-client), else .cl-repository/
+# beside this repo. The whole tree: the client needs its bundled deps (ironclad).
+# CL_REPOSITORY_CLIENT_DIR is only the cl-oci dir in client 0.27.77+.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,11 +67,16 @@ LISP_ROOT="$(lisp_path "$ROOT")"
 # ASDF on Windows splits CL_SOURCE_REGISTRY on ';' (':' splits D:).
 # Always rebuild on Windows — inherited GITHUB_ENV may be colon-joined
 # msys+D: paths that ASDF treats as one dead entry.
+CLIENT_TREE="${CL_REPOSITORY_DEST:-$ROOT/.cl-repository}"
+case "$CLIENT_TREE" in
+  [A-Za-z]:*|/*) ;;
+  *) CLIENT_TREE="$ROOT/$CLIENT_TREE" ;;
+esac
 # Prefer this checkout + cl-repository client; cl-repo registers its install tree.
 if command -v cygpath >/dev/null 2>&1; then
-  export CL_SOURCE_REGISTRY="$(lisp_path "$ROOT")//;$(lisp_path "$ROOT")/.cl-repository//;"
+  export CL_SOURCE_REGISTRY="$(lisp_path "$ROOT")//;$(lisp_path "$CLIENT_TREE")//;"
 else
-  export CL_SOURCE_REGISTRY="$(msys_path "$ROOT")//:$(msys_path "$ROOT")/.cl-repository//:${CL_SOURCE_REGISTRY:-}"
+  export CL_SOURCE_REGISTRY="$(msys_path "$ROOT")//:$(msys_path "$CLIENT_TREE")//:${CL_SOURCE_REGISTRY:-}"
 fi
 
 # Stage only package + grovel — ffi/backend are irrelevant for cffi-grovel-output.

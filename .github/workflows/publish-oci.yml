@@ -87,7 +87,9 @@ jobs:
         shell: bash
         run: |
           root="$(pwd)"
-          client="${CL_REPOSITORY_CLIENT_DIR:-.cl-repository}"
+          # Whole client tree (DEST): CL_REPOSITORY_CLIENT_DIR is only cl-oci (0.27.77+)
+          # and misses the bundled ironclad.
+          client="${CL_REPOSITORY_DEST:-${CL_REPOSITORY_CLIENT_DIR:-.cl-repository}}"
           if command -v cygpath >/dev/null 2>&1; then
             case "$client" in
               [A-Za-z]:*|/*) ;;
