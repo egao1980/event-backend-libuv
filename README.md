@@ -41,6 +41,10 @@ error, and its owner never completes
 `submit` to a closing or closed loop signals `event-loop-error` before it makes a
 pool or calls the executor (0.2.7, [#40](https://github.com/egao1980/event-backend-libuv/issues/40)).
 
+`defer` runs callbacks in the order they were deferred, as asyncio `call_soon`
+does; one deferred from a callback runs on the next loop iteration (0.2.8,
+[#42](https://github.com/egao1980/event-backend-libuv/issues/42)). One idle handle per loop drains a FIFO.
+
 ## Threads
 
 One loop per thread; any number of threads may each run their own loop at
