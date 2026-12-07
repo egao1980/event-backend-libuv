@@ -112,6 +112,11 @@
    ;; wake callbacks are queued; the async callback drops the ref once the
    ;; queue is empty. Loop thread only.
    (wake-ref :initform nil :accessor libuv-loop-wake-ref-p)
+   ;; #42: DEFER's FIFO, (handle . function) entries oldest first, drained by
+   ;; one idle handle per loop (DEFER-IDLE, made on first use). Loop thread only.
+   (defer-queue :initform nil :accessor libuv-loop-defer-queue)
+   (defer-tail :initform nil :accessor libuv-loop-defer-tail)
+   (defer-idle :initform nil :accessor libuv-loop-defer-idle)
    ;; Set by STOP, read and cleared when uv_run returns.
    (stop-requested :initform nil :accessor libuv-loop-stop-requested-p)))
 
@@ -179,19 +184,39 @@ never run."
                  (error (e) (warn "timer callback error: ~A" e))))
           (%close-handle loop handle))))))
 
-(defcallback %uv-idle-cb :void ((handle :pointer))
+(defun %defer-enqueue (loop entry)
+  (let ((cell (list entry)))
+    (if (libuv-loop-defer-tail loop)
+        (setf (cdr (libuv-loop-defer-tail loop)) cell)
+        (setf (libuv-loop-defer-queue loop) cell))
+    (setf (libuv-loop-defer-tail loop) cell)))
+
+(defun %defer-take-all (loop)
+  "LOOP's deferred entries, oldest first; the queue is left empty."
+  (prog1 (libuv-loop-defer-queue loop)
+    (setf (libuv-loop-defer-queue loop) nil
+          (libuv-loop-defer-tail loop) nil)))
+
+(defcallback %uv-defer-cb :void ((handle :pointer))
+  ;; #42: one idle handle per loop runs the entries queued when it fires, in
+  ;; order; an entry deferred meanwhile waits for the next loop iteration
+  ;; (asyncio call_soon). A non-local exit puts the entries not run back.
   (let* ((loop *uv-loop*)
-         (entry (%lookup loop handle)))
-    (when entry
-      (let* ((data (cdr entry))
-             (fn (getf data :fn))
-             (eh (getf data :event-handle)))
-        (uv-idle-stop handle)
-        (unwind-protect
-             (when (and fn eh (not (event-handle-canceled-p eh)))
-               (handler-case (funcall fn)
-                 (error (e) (warn "idle callback error: ~A" e))))
-          (%close-handle loop handle))))))
+         (batch (and loop (%defer-take-all loop))))
+    (unwind-protect
+         (loop while batch
+               do (destructuring-bind (eh . fn) (pop batch)
+                    (unless (event-handle-canceled-p eh)
+                      (handler-case (funcall fn)
+                        (error (e) (warn "idle callback error: ~A" e))))))
+      (when loop
+        (when batch
+          (setf (cdr (last batch)) (libuv-loop-defer-queue loop)
+                (libuv-loop-defer-queue loop) batch)
+          (unless (libuv-loop-defer-tail loop)
+            (setf (libuv-loop-defer-tail loop) (last batch))))
+        (unless (or (libuv-loop-defer-queue loop) (%closing-p loop handle))
+          (uv-idle-stop handle))))))
 
 (defcallback %uv-async-cb :void ((handle :pointer))
   (let* ((loop *uv-loop*)
@@ -297,20 +322,28 @@ STOP; the wake handle keeps the loop alive."
   (uv-stop (libuv-loop-ptr loop))
   loop)
 
+(defun %ensure-defer-idle (loop)
+  "LOOP's one DEFER idle handle, made on first use."
+  (or (libuv-loop-defer-idle loop)
+      (let ((ptr (foreign-alloc :uint8 :count (uv-handle-size +uv-idle+)))
+            (done nil))
+        (unwind-protect
+             (progn
+               (%check (uv-idle-init (libuv-loop-ptr loop) ptr) "uv_idle_init")
+               (%register loop ptr :defer (list :loop loop))
+               (setf done t)
+               (setf (libuv-loop-defer-idle loop) ptr))
+          (unless done
+            (%abort-handle loop ptr))))))
+
 (defmethod defer ((backend libuv-backend) (loop libuv-loop) function &key)
+  "#42: FUNCTION runs after the functions deferred before it (FIFO)."
   (%assert-loop-open loop)
-  (let* ((ptr (foreign-alloc :uint8 :count (uv-handle-size +uv-idle+)))
-         (eh (make-instance 'libuv-handle :loop loop :ptr ptr :kind :idle))
-         (done nil))
-    (unwind-protect
-         (progn
-           (%check (uv-idle-init (libuv-loop-ptr loop) ptr) "uv_idle_init")
-           (%register loop ptr :idle (list :fn function :event-handle eh))
-           (%check (uv-idle-start ptr (%cb '%uv-idle-cb)) "uv_idle_start")
-           (setf done t)
-           eh)
-      (unless done
-        (%abort-handle loop ptr)))))
+  (let ((idle (%ensure-defer-idle loop))
+        (eh (make-instance 'libuv-handle :loop loop :ptr (null-pointer) :kind :deferred)))
+    (%check (uv-idle-start idle (%cb '%uv-defer-cb)) "uv_idle_start")
+    (%defer-enqueue loop (cons eh function))
+    eh))
 
 (defmethod sleep* ((backend libuv-backend) (loop libuv-loop) seconds &key callback)
   (%assert-loop-open loop)
@@ -415,7 +448,7 @@ STOP; the wake handle keeps the loop alive."
 
 (defun %loop-event-handles (loop)
   "EVENT-HANDLEs (timer / idle / poll) still registered on LOOP."
-  (let ((handles '()))
+  (let ((handles (mapcar #'car (libuv-loop-defer-queue loop))))
     (maphash (lambda (addr entry)
                (declare (ignore addr))
                (let ((eh (getf (cdr entry) :event-handle)))
@@ -441,6 +474,11 @@ STOP; the wake handle keeps the loop alive."
           (ptr (libuv-loop-ptr loop)))
       (dolist (eh (%loop-event-handles loop))
         (ignore-errors (cancel backend eh)))
+      (let ((idle (libuv-loop-defer-idle loop)))
+        (when idle
+          (%defer-take-all loop)
+          (ignore-errors (uv-idle-stop idle))
+          (ignore-errors (%close-handle loop idle))))
       (ignore-errors (%close-handle loop async))
       ;; uv_close is async: NOWAIT runs the close callbacks without blocking
       ;; on a handle that is still active (ONCE would wait for it).
