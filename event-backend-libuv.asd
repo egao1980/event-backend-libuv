@@ -8,7 +8,7 @@
 (defsystem "event-backend-libuv"
   :version "0.2.8"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel" "asdf-native")
   :depends-on ("cffi" "bordeaux-threads" (:version "event-protocol" "0.2.2") "cl-stack-executors")
