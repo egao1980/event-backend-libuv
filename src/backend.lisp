@@ -42,30 +42,21 @@
   (when (and (pointerp ptr) (not (null-pointer-p ptr)))
     (foreign-free ptr)))
 
-;;; sb-ext:atomic-exchange is missing on some SBCL Windows builds (e.g. 2.4.11);
-;;; compare-and-swap is the portable SBCL primitive for cons-cell places.
+;;; The wake queue: an atomic-protocol stack, pushed from any thread, emptied
+;;; by the loop thread. Until 0.2.9 it was a plain PUSH / SHIFTF off SBCL: a
+;;; push between the loop's read and clear was lost (python-backend-cffi#48).
 (defun %steal-wake-queue (loop)
   "Atomically take and clear LOOP's wake-queue (newest-first)."
-  #+sbcl
-  (return-from %steal-wake-queue
-    (loop for old = (slot-value loop 'wake-queue)
-          when (eq (sb-ext:compare-and-swap
-                    (slot-value loop 'wake-queue) old nil)
-                   old)
-            return old))
-  (shiftf (libuv-loop-wake-queue loop) nil))
+  (stack-atomic:atomic-pop-all (%wake-queue loop)))
 
 (defun %push-wake-queue (loop function)
   "Atomically push FUNCTION onto LOOP's wake-queue."
-  #+sbcl
-  (return-from %push-wake-queue
-    (loop for old = (slot-value loop 'wake-queue)
-          when (eq (sb-ext:compare-and-swap
-                    (slot-value loop 'wake-queue)
-                    old (cons function old))
-                   old)
-            return function))
-  (push function (libuv-loop-wake-queue loop)))
+  (stack-atomic:atomic-push function (%wake-queue loop))
+  function)
+
+(defun %wake-queue-pending-p (loop)
+  "True while a WAKE-CALL callback is queued on LOOP."
+  (not (null (stack-atomic:atomic-reference-value (%wake-queue loop)))))
 
 (defun %abort-handle (loop ptr)
   "Undo a half-made handle PTR of LOOP (its init or start failed)."
@@ -95,7 +86,7 @@
 (defclass libuv-loop (event-loop)
   ((ptr :initarg :ptr :reader libuv-loop-ptr)
    (async :initarg :async :reader libuv-loop-async)
-   (wake-queue :initform nil :accessor libuv-loop-wake-queue)
+   (wake-queue :initform (stack-atomic:make-atomic-reference :value '()) :reader %wake-queue)
    ;; #31: handle address -> (kind . plist), and handles in uv_close. Owned
    ;; by the thread driving the loop.
    (callbacks :initform (make-hash-table :test #'eql) :reader libuv-loop-callbacks)
@@ -229,7 +220,7 @@ never run."
       ;; #39: queue drained; a default RUN may go idle again. A wake pushed
       ;; meanwhile is caught by RUN's check after uv_run returns.
       (when (and (libuv-loop-wake-ref-p loop)
-                 (null (libuv-loop-wake-queue loop)))
+                 (not (%wake-queue-pending-p loop)))
         (setf (libuv-loop-wake-ref-p loop) nil)
         (uv-unref handle)))))
 
@@ -300,12 +291,12 @@ STOP; the wake handle keeps the loop alive."
           ;; queued; re-check after uv_run for a wake that raced its return.
           (unwind-protect
                (loop
-                 (when (and (libuv-loop-wake-queue loop)
+                 (when (and (%wake-queue-pending-p loop)
                             (not (libuv-loop-wake-ref-p loop)))
                    (setf (libuv-loop-wake-ref-p loop) t)
                    (uv-ref async))
                  (when (or (%uv-run-default loop ptr)
-                           (null (libuv-loop-wake-queue loop)))
+                           (not (%wake-queue-pending-p loop)))
                    (return)))
             (when (libuv-loop-wake-ref-p loop)
               (setf (libuv-loop-wake-ref-p loop) nil)
