@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Load package + grovel (runs cffi-grovel) and copy processed Lisp into grovel/<os>-<arch>/.
 # Usage: ./scripts/stage-grovel.sh event-backend-libuv
+# Env: TARGET_ARCH (amd64|arm64, default: host). Cross (macOS): GROVEL_SBCL = an
+#      SBCL of that arch (x86_64 under Rosetta), run with its own fasl cache.
 # Loads event-protocol via cl-repository-client (OCI), not sibling checkout /
 # fragile CL_SOURCE_REGISTRY path discovery (Windows).
 # Client tree: $CL_REPOSITORY_DEST (setup-lisp / setup-client), else .cl-repository/
@@ -36,6 +38,26 @@ case "$uname_m" in
   aarch64|arm64) arch=arm64 ;;
   *) echo "unsupported arch: $uname_m" >&2; exit 1 ;;
 esac
+if [[ -n "${TARGET_ARCH:-}" && "$TARGET_ARCH" != "$arch" ]]; then
+  # Grovel output must come from a Lisp of the target arch (#36).
+  [[ "$os" == darwin ]] || { echo "TARGET_ARCH=$TARGET_ARCH: cross only on macOS" >&2; exit 1; }
+  [[ -n "${GROVEL_SBCL:-}" ]] || { echo "TARGET_ARCH=$TARGET_ARCH needs GROVEL_SBCL (an SBCL of that arch)" >&2; exit 1; }
+  if [[ "$arch" == arm64 && "$TARGET_ARCH" == amd64 ]]; then
+    # Under Rosetta the x86_64 xcrun shim cannot load the arm64-only
+    # CommandLineTools: run the native clang and target x86_64.
+    mkdir -p "$ROOT/build"
+    cross_cc="$ROOT/build/cc-darwin-amd64"
+    printf '#!/bin/sh\nexec arch -arm64 /usr/bin/clang -arch x86_64 "$@"\n' >"$cross_cc"
+    chmod +x "$cross_cc"
+    export CC="$cross_cc"
+  fi
+  arch="$TARGET_ARCH"
+fi
+if [[ -n "${GROVEL_SBCL:-}" ]]; then
+  # Own fasl cache: never pick up another arch's processed grovel file.
+  export XDG_CACHE_HOME="$ROOT/build/grovel-cache-${os}-${arch}"
+  mkdir -p "$XDG_CACHE_HOME"
+fi
 
 DEST="$ROOT/grovel/${os}-${arch}"
 mkdir -p "$DEST"
@@ -84,6 +106,7 @@ STAGE_LISP="$(mktemp "${TMPDIR:-/tmp}/stage-grovel.XXXXXX")"
 cleanup_stage_lisp() { rm -f "$STAGE_LISP"; }
 trap cleanup_stage_lisp EXIT
 cat >"$STAGE_LISP" <<EOF
+(require :asdf)
 (setf *debugger-hook*
       (lambda (c h)
         (declare (ignore h))
@@ -103,9 +126,9 @@ cat >"$STAGE_LISP" <<EOF
                                     ("trivial-features" :ql)
                                     ("cl-unicode" :ql)))
   (error ()
-    (ql:quickload "cffi" :silent t)))
+    (uiop:symbol-call :ql :quickload "cffi" :silent t)))
 (unless (asdf:find-system "cffi-grovel" nil)
-  (ql:quickload "cffi-grovel" :silent t))
+  (uiop:symbol-call :ql :quickload "cffi-grovel" :silent t))
 (asdf:load-system "cffi-grovel")
 (asdf:load-asd #p"${LISP_ROOT}/${SYS}.asd")
 (let* ((sys (asdf:find-system "${SYS}" nil))
@@ -122,6 +145,10 @@ LISP_STAGE="$(lisp_path "$STAGE_LISP")"
 
 run_lisp() {
   local load_form="(load #p\"${LISP_STAGE}\")"
+  if [[ -n "${GROVEL_SBCL:-}" ]]; then
+    "$GROVEL_SBCL" --non-interactive --no-userinit --load "$LISP_STAGE"
+    return
+  fi
   if command -v ros >/dev/null 2>&1; then
     ros -e "$load_form" -q
   else

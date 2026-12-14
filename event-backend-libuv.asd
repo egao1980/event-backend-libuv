@@ -6,7 +6,7 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.9"
+  :version "0.2.10"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -51,6 +51,9 @@
      (:platform (:os "darwin" :arch "arm64")
       :layers ((:role "cffi-grovel-output"
                 :files (("grovel/darwin-arm64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
+     (:platform (:os "darwin" :arch "amd64")
+      :layers ((:role "cffi-grovel-output"
+                :files (("grovel/darwin-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
      (:platform (:os "windows" :arch "amd64")
       :layers ((:role "cffi-grovel-output"
                 :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))

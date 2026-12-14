@@ -6,7 +6,7 @@ MIT. **libuv** backend for [`event-protocol`](https://github.com/egao1980/event-
 |--|--|
 | Protocol | `egao1980/event-protocol` |
 | Native | `libuv` (+ `cffi-grovel` at overlay build) |
-| Matrix | linux/amd64+arm64, darwin/arm64, **windows/amd64** |
+| Matrix | linux/amd64+arm64, darwin/arm64+amd64, **windows/amd64** |
 
 ## Load / test
 
@@ -65,7 +65,12 @@ loop shared by many threads runs with `:stop-when-idle nil` and takes work by
 ./scripts/build-libuv.sh          # Unix
 ./scripts/build-libuv.ps1         # Windows: MSVC + CMake → lib/windows-amd64 + uv.h
 ./scripts/stage-grovel.sh event-backend-libuv
+# macOS x86_64 on an arm64 Mac (Intel Macs, Rosetta Lisps; 0.2.10, #36):
+TARGET_ARCH=amd64 ./scripts/build-libuv.sh
+TARGET_ARCH=amd64 GROVEL_SBCL=<x86_64 sbcl> ./scripts/stage-grovel.sh event-backend-libuv
 ```
+
+Publish dry run of a branch: `gh workflow run publish-oci.yml --ref <branch> -f build_only=true`.
 
 Windows split: **MSVC (`VsDevCmd` + NMake) builds `libuv.dll`**; **MinGW `gcc` is only for
 cffi-grovel** against the same installed headers (`EVENT_PROTOCOL_UV_INCLUDE`). No Chocolatey

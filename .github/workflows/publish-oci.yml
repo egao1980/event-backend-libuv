@@ -13,6 +13,11 @@ on:
         description: "OCI registry"
         required: false
         default: "ghcr.io"
+      build_only:
+        description: "Build every leg, skip the publish (test a branch)"
+        type: boolean
+        required: false
+        default: false
 
 env:
   LIBUV_VERSION_DEFAULT: "1.53.0"
@@ -47,6 +52,11 @@ jobs:
             runner: ubuntu-24.04-arm
           - os: darwin
             arch: arm64
+            runner: macos-latest
+          # Intel Macs and Rosetta Lisps (#36): x86_64 cross build on the same
+          # arm64 runners; grovel from an x86_64 SBCL under Rosetta.
+          - os: darwin
+            arch: amd64
             runner: macos-latest
           - os: windows
             arch: amd64
@@ -104,10 +114,25 @@ jobs:
             echo "CL_SOURCE_REGISTRY=${root}//:${client}//:${HOME}/.local/share/cl-repository/systems//:" >> "$GITHUB_ENV"
           fi
 
+      # Grovel output must come from a Lisp of the target arch: x86_64 SBCL
+      # (Roswell's sbcl_bin build) under Rosetta.
+      - name: x86_64 SBCL under Rosetta (darwin/amd64)
+        if: matrix.os == 'darwin' && matrix.arch == 'amd64'
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null ||
+            sudo softwareupdate --install-rosetta --agree-to-license
+          d="$RUNNER_TEMP/sbcl-x86-64"
+          rm -rf "$d" && mkdir -p "$d"
+          gh release download "$SBCL_VERSION" -R roswell/sbcl_bin \
+            -p "sbcl-${SBCL_VERSION}-x86-64-darwin-binary.tar.bz2" -O - |
+            tar xjf - -C "$d" --strip-components=1
+          echo "GROVEL_SBCL=$d/run-sbcl.sh" >> "$GITHUB_ENV"
+
       - name: Build libuv (Unix)
         if: matrix.os != 'windows'
         env:
           LIBUV_VERSION: ${{ env.LIBUV_VERSION_DEFAULT }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           chmod +x scripts/build-libuv.sh scripts/stage-grovel.sh
           ./scripts/build-libuv.sh
@@ -162,6 +187,7 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !inputs.build_only }}
     permissions:
       contents: read
       packages: write
