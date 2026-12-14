@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build shared libuv into lib/<os>-<arch>/.
-# Env: LIBUV_VERSION (default 1.53.0), DEST_DIR, EVENT_PROTOCOL_UV_INCLUDE (set for grovel)
+# Env: LIBUV_VERSION (default 1.53.0), DEST_DIR, EVENT_PROTOCOL_UV_INCLUDE (set for grovel),
+#      TARGET_ARCH (amd64|arm64, default: host; macOS cross-builds either way)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,6 +20,13 @@ case "$uname_m" in
   aarch64|arm64) arch=arm64 ;;
   *) echo "unsupported arch: $uname_m" >&2; exit 1 ;;
 esac
+cmake_arch=()
+if [[ -n "${TARGET_ARCH:-}" && "$TARGET_ARCH" != "$arch" ]]; then
+  [[ "$TARGET_ARCH" == amd64 || "$TARGET_ARCH" == arm64 ]] || { echo "TARGET_ARCH must be amd64 or arm64" >&2; exit 1; }
+  [[ "$os" == darwin ]] || { echo "TARGET_ARCH=$TARGET_ARCH: cross build only on macOS" >&2; exit 1; }
+  arch="$TARGET_ARCH"
+  case "$arch" in amd64) cmake_arch=(-DCMAKE_OSX_ARCHITECTURES=x86_64) ;; arm64) cmake_arch=(-DCMAKE_OSX_ARCHITECTURES=arm64) ;; esac
+fi
 
 OUT="${DEST_DIR:-$ROOT/lib/${os}-${arch}}"
 BUILD="$ROOT/build/libuv-${LIBUV_VERSION}-${os}-${arch}"
@@ -40,7 +48,8 @@ cmake -S "$BUILD" -B "$BUILD/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$BUILD/prefix" \
   -DLIBUV_BUILD_SHARED=ON \
-  -DLIBUV_BUILD_TESTS=OFF
+  -DLIBUV_BUILD_TESTS=OFF \
+  ${cmake_arch[@]+"${cmake_arch[@]}"}
 cmake --build "$BUILD/build" -j"$JOBS"
 cmake --install "$BUILD/build"
 
