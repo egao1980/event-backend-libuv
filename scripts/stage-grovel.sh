@@ -42,6 +42,15 @@ if [[ -n "${TARGET_ARCH:-}" && "$TARGET_ARCH" != "$arch" ]]; then
   # Grovel output must come from a Lisp of the target arch (#36).
   [[ "$os" == darwin ]] || { echo "TARGET_ARCH=$TARGET_ARCH: cross only on macOS" >&2; exit 1; }
   [[ -n "${GROVEL_SBCL:-}" ]] || { echo "TARGET_ARCH=$TARGET_ARCH needs GROVEL_SBCL (an SBCL of that arch)" >&2; exit 1; }
+  if [[ "$arch" == arm64 && "$TARGET_ARCH" == amd64 ]]; then
+    # Under Rosetta the x86_64 xcrun shim cannot load the arm64-only
+    # CommandLineTools: run the native clang and target x86_64.
+    mkdir -p "$ROOT/build"
+    cross_cc="$ROOT/build/cc-darwin-amd64"
+    printf '#!/bin/sh\nexec arch -arm64 /usr/bin/clang -arch x86_64 "$@"\n' >"$cross_cc"
+    chmod +x "$cross_cc"
+    export CC="$cross_cc"
+  fi
   arch="$TARGET_ARCH"
 fi
 if [[ -n "${GROVEL_SBCL:-}" ]]; then
