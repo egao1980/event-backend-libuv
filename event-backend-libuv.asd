@@ -6,12 +6,12 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.11"
+  :version "0.2.12"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel" "asdf-native")
-  :depends-on ("cffi" "bordeaux-threads" (:version "event-protocol" "0.2.2") "cl-stack-executors"
+  :depends-on ("cffi" (:version "concurrency-protocol" "0.1.0") (:version "event-protocol" "0.2.2") "cl-stack-executors"
                (:version "atomic-protocol" "0.1.2"))
   :serial t
   :pathname "src"
@@ -59,7 +59,7 @@
                           :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))
 
 (defsystem "event-backend-libuv/tests"
-  :depends-on ("event-backend-libuv" "event-protocol/conformance" "bordeaux-threads" "rove")
+  :depends-on ("event-backend-libuv" "event-protocol/conformance" "concurrency-protocol" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")

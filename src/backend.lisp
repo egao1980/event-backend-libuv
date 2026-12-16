@@ -97,7 +97,7 @@
    ;; async handle; WAKE checks it and calls uv_async_send under the same
    ;; lock, so no thread touches the handle once closing has begun.
    (closing :initform nil :accessor libuv-loop-closing-p)
-   (state-lock :initform (bt:make-lock "libuv-loop state") :reader libuv-loop-state-lock)
+   (state-lock :initform (stack-concurrency:make-lock :name "libuv-loop state") :reader libuv-loop-state-lock)
    (submit-pool :initform nil :accessor libuv-loop-submit-pool)
    ;; #39: a default RUN refs the (normally unref'd) wake handle while
    ;; wake callbacks are queued; the async callback drops the ref once the
@@ -118,7 +118,7 @@
 (defun %ensure-submit-pool (loop)
   "LOOP's submit pool, made on first use. #40: under STATE-LOCK, so a pool is
 never made once CLOSE-LOOP has begun (it sets CLOSING under the same lock)."
-  (bt:with-lock-held ((libuv-loop-state-lock loop))
+  (stack-concurrency:with-lock ((libuv-loop-state-lock loop))
     (%assert-loop-open loop)
     (or (libuv-loop-submit-pool loop)
         (setf (libuv-loop-submit-pool loop)
@@ -427,7 +427,7 @@ STOP; the wake handle keeps the loop alive."
 
 (defmethod wake ((backend libuv-backend) (loop libuv-loop))
   "Thread-safe. Signals EVENT-LOOP-ERROR once LOOP is closing or closed."
-  (bt:with-lock-held ((libuv-loop-state-lock loop))
+  (stack-concurrency:with-lock ((libuv-loop-state-lock loop))
     (%assert-loop-open loop)
     (%check (uv-async-send (libuv-loop-async loop)) "uv_async_send"))
   loop)
@@ -459,7 +459,7 @@ STOP; the wake handle keeps the loop alive."
   (unless (libuv-loop-closed-p loop)
     ;; Taking the lock waits out a WAKE that is inside uv_async_send, and a
     ;; SUBMIT making the pool (#40): none is made after this.
-    (bt:with-lock-held ((libuv-loop-state-lock loop))
+    (stack-concurrency:with-lock ((libuv-loop-state-lock loop))
       (setf (libuv-loop-closing-p loop) t))
     (%shutdown-submit-pool loop)
     (let ((backend (event-loop-backend loop))

@@ -39,8 +39,8 @@
            (defer eb el
              (lambda ()
                (push :defer order)
-               (bt:join-thread
-                (bt:make-thread
+               (stack-concurrency:join-thread
+                (stack-concurrency:make-thread
                  (lambda ()
                    (wake-call eb el (lambda () (push :wake order))))
                  :name "waker"))))
@@ -50,13 +50,13 @@
            ;; A wake from another thread while a timer keeps the loop busy.
            (setf order '())
            (sleep* eb el 0.3 :callback (lambda () (push :timer order)))
-           (let ((waker (bt:make-thread
+           (let ((waker (stack-concurrency:make-thread
                          (lambda ()
                            (sleep 0.05)
                            (wake-call eb el (lambda () (push :wake order))))
                          :name "waker")))
              (run eb el)
-             (bt:join-thread waker))
+             (stack-concurrency:join-thread waker))
            (ok (equal (reverse order) '(:wake :timer))
                (format nil "wake runs before the timer: ~S" (reverse order))))
       (close-event-loop eb el))))
@@ -89,14 +89,14 @@
          (n (* *wakers* *wakes-per-thread*))
          (counts (make-array n :initial-element 0))
          (go (list nil))
-         (done-lock (bt:make-lock "done"))
+         (done-lock (stack-concurrency:make-lock :name "done"))
          (done 0)
          pump)
     (unwind-protect
          (progn
            ;; Prime it the way the shared I/O group does.
            (wake-call eb el (lambda ()))
-           (setf pump (bt:make-thread
+           (setf pump (stack-concurrency:make-thread
                        (lambda ()
                          (if stop-when-idle
                              ;; Busy loop: a long timer keeps a default run alive.
@@ -109,7 +109,7 @@
            (let ((wakers
                    (loop for w below *wakers*
                          collect (let ((w w))
-                                   (bt:make-thread
+                                   (stack-concurrency:make-thread
                                     (lambda ()
                                       (%wait-for go 5)
                                       (dotimes (i *wakes-per-thread*)
@@ -117,18 +117,18 @@
                                           (wake-call eb el
                                                      (lambda ()
                                                        (incf (aref counts id))
-                                                       (when (= (bt:with-lock-held (done-lock)
+                                                       (when (= (stack-concurrency:with-lock (done-lock)
                                                                   (incf done))
                                                                 n)
                                                          (stop eb el)))))))
                                     :name "waker")))))
              (setf (car go) t)
-             (mapc #'bt:join-thread wakers))
-           (bt:join-thread pump)
+             (mapc #'stack-concurrency:join-thread wakers))
+           (stack-concurrency:join-thread pump)
            counts)
-      (when (and pump (bt:thread-alive-p pump))
+      (when (and pump (stack-concurrency:thread-alive-p pump))
         (ignore-errors (wake-call eb el (lambda () (stop eb el))))
-        (bt:join-thread pump))
+        (stack-concurrency:join-thread pump))
       (close-event-loop eb el))))
 
 (deftest many-threads-wake-call-one-running-loop
@@ -193,16 +193,16 @@
              (lambda ()
                (setf wakers
                      (loop for i below threads
-                           collect (bt:make-thread
+                           collect (stack-concurrency:make-thread
                                     (lambda ()
                                       (dotimes (k per)
                                         (wake-call eb el (lambda () (incf ran)))))
                                     :name "waker")))
                ;; STOP queued after every waker is done: whatever was queued
                ;; before it runs first, in its batch or an earlier one
-               (bt:make-thread
+               (stack-concurrency:make-thread
                 (lambda ()
-                  (mapc #'bt:join-thread wakers)
+                  (mapc #'stack-concurrency:join-thread wakers)
                   (wake-call eb el (lambda () (stop eb el))))
                 :name "stopper")))
            (run eb el :stop-when-idle nil)
