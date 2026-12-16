@@ -347,6 +347,8 @@ STOP; the wake handle keeps the loop alive."
          (progn
            (%check (uv-timer-init (libuv-loop-ptr loop) ptr) "uv_timer_init")
            (%register loop ptr :timer (list :fn fn :event-handle eh))
+           ;; Start relative to registration, not the last loop iteration.
+           (uv-update-time (libuv-loop-ptr loop))
            (%check (uv-timer-start ptr (%cb '%uv-timer-cb) ms 0) "uv_timer_start")
            (setf done t)
            eh)

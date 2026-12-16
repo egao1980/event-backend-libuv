@@ -6,7 +6,7 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.10"
+  :version "0.2.11"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -42,21 +42,21 @@
   (:cl-repo
    (:provides ("event-backend-libuv")
     :overlays
-    ((:platform (:os "linux" :arch "amd64")
-      :layers ((:role "cffi-grovel-output"
-                :files (("grovel/linux-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
-     (:platform (:os "linux" :arch "arm64")
-      :layers ((:role "cffi-grovel-output"
-                :files (("grovel/linux-arm64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
-     (:platform (:os "darwin" :arch "arm64")
-      :layers ((:role "cffi-grovel-output"
-                :files (("grovel/darwin-arm64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
-     (:platform (:os "darwin" :arch "amd64")
-      :layers ((:role "cffi-grovel-output"
-                :files (("grovel/darwin-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
-     (:platform (:os "windows" :arch "amd64")
-      :layers ((:role "cffi-grovel-output"
-                :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))
+              ((:platform (:os "linux" :arch "amd64")
+                :layers ((:role "cffi-grovel-output"
+                          :files (("grovel/linux-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
+               (:platform (:os "linux" :arch "arm64")
+                :layers ((:role "cffi-grovel-output"
+                          :files (("grovel/linux-arm64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
+               (:platform (:os "darwin" :arch "arm64")
+                :layers ((:role "cffi-grovel-output"
+                          :files (("grovel/darwin-arm64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
+               (:platform (:os "darwin" :arch "amd64")
+                :layers ((:role "cffi-grovel-output"
+                          :files (("grovel/darwin-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))
+               (:platform (:os "windows" :arch "amd64")
+                :layers ((:role "cffi-grovel-output"
+                          :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))
 
 (defsystem "event-backend-libuv/tests"
   :depends-on ("event-backend-libuv" "event-protocol/conformance" "bordeaux-threads" "rove")

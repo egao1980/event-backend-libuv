@@ -21,6 +21,8 @@
 (defcfun ("uv_loop_close" uv-loop-close) :int (loop :pointer))
 (defcfun ("uv_run" uv-run) :int (loop :pointer) (mode :int))
 (defcfun ("uv_stop" uv-stop) :void (loop :pointer))
+
+(defcfun ("uv_update_time" uv-update-time) :void (loop :pointer))
 (defcfun ("uv_loop_alive" uv-loop-alive) :int (loop :pointer))
 (defcfun ("uv_unref" uv-unref) :void (handle :pointer))
 (defcfun ("uv_ref" uv-ref) :void (handle :pointer))
