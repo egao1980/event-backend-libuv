@@ -62,42 +62,42 @@ socket; close the loop. Return how many callbacks ran and how many were due."
 
 (deftest loops-on-many-threads-at-once
   (let* ((eb (make-libuv-backend))
-         (lock (bt:make-lock "thread results"))
+         (lock (stack-concurrency:make-lock :name "thread results"))
          (problems '())
          (rounds-ok 0)
          (go (list nil))
          (threads
            (loop for i below *thread-count*
-                 collect (bt:make-thread
+                 collect (stack-concurrency:make-thread
                           (lambda ()
                             (%wait-for go 5)
                             (handler-bind ((warning
                                              (lambda (w)
-                                               (bt:with-lock-held (lock)
+                                               (stack-concurrency:with-lock (lock)
                                                  (push w problems))
                                                (muffle-warning w))))
                               (dotimes (r *rounds*)
                                 (handler-case
                                     (multiple-value-bind (fired due) (%one-round eb)
-                                      (bt:with-lock-held (lock)
+                                      (stack-concurrency:with-lock (lock)
                                         (if (eql fired due)
                                             (incf rounds-ok)
                                             (push (format nil "~D of ~D callbacks" fired due)
                                                   problems))))
                                   (error (e)
-                                    (bt:with-lock-held (lock)
+                                    (stack-concurrency:with-lock (lock)
                                       (push e problems)))))))
                           :name (format nil "loop thread ~D" i)))))
     (setf (car go) t)
     ;; Before the fix a corrupted table could leave a loop running forever:
     ;; fail after a deadline instead of hanging the suite.
     (let ((start (get-internal-real-time)))
-      (loop while (and (some #'bt:thread-alive-p threads)
+      (loop while (and (some #'stack-concurrency:thread-alive-p threads)
                        (< (%elapsed-since start) 120))
             do (sleep 0.1)))
-    (ok (notany #'bt:thread-alive-p threads)
+    (ok (notany #'stack-concurrency:thread-alive-p threads)
         (format nil "~D of ~D threads still running after 120 s"
-                (count-if #'bt:thread-alive-p threads) (length threads)))
+                (count-if #'stack-concurrency:thread-alive-p threads) (length threads)))
     (ok (= rounds-ok (* *thread-count* *rounds*))
         (format nil "~D of ~D rounds ok; ~D problems, first: ~A"
                 rounds-ok (* *thread-count* *rounds*)
