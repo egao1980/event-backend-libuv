@@ -6,12 +6,12 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.12"
+  :version "0.2.13"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel" "asdf-native")
-  :depends-on ("cffi" (:version "concurrency-protocol" "0.1.0") (:version "event-protocol" "0.2.2") "cl-stack-executors"
+  :depends-on ("cffi" (:version "concurrency-protocol" "0.1.0") (:version "event-protocol" "0.8.0") "cl-stack-executors"
                (:version "atomic-protocol" "0.1.2"))
   :serial t
   :pathname "src"

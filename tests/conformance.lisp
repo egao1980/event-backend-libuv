@@ -2,6 +2,8 @@
 
 (defun run-conformance ()
   "Set backend maker and run shared event-protocol/conformance suite."
+  (assert (typep (funcall event-protocol:*default-event-backend-maker*)
+                 'libuv-backend))
   (setf event-protocol/conformance:*test-backend-maker*
-        (lambda () (make-libuv-backend)))
+        #'make-libuv-backend)
   (rove:run (asdf:find-system "event-protocol/conformance")))

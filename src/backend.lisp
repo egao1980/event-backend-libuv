@@ -83,6 +83,8 @@
 (defun make-libuv-backend ()
   (make-instance 'libuv-backend))
 
+(register-event-backend-maker #'make-libuv-backend :preferred t)
+
 (defclass libuv-loop (event-loop)
   ((ptr :initarg :ptr :reader libuv-loop-ptr)
    (async :initarg :async :reader libuv-loop-async)

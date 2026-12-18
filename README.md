@@ -1,5 +1,10 @@
 # event-backend-libuv
 
+Loading libuv registers `make-libuv-backend` as the preferred event backend.
+It takes precedence over other registered constructors in either load order.
+`run-promise` and `await` can then create a loop on demand. Explicit backend
+choices and dynamic bindings still take priority.
+
 MIT. **libuv** backend for [`event-protocol`](https://github.com/egao1980/event-protocol) — default / Windows-primary.
 
 | | |
