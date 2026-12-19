@@ -12,9 +12,29 @@
 (defun %addr (ptr) (pointer-address ptr))
 
 (defun %uv-run (loop ptr mode)
-  "uv_run LOOP's PTR in MODE with *UV-LOOP* bound, for the callbacks."
-  (let ((*uv-loop* loop))
-    (uv-run ptr mode)))
+  "uv_run LOOP's PTR in MODE with *UV-LOOP* bound, for the callbacks. A
+serious condition a callback kept (%KEEPING-ESCAPES) is signalled here, once
+uv_run has returned (#52)."
+  (prog1 (let ((*uv-loop* loop))
+           (uv-run ptr mode))
+    (let ((escaped (shiftf (libuv-loop-escaped loop) nil)))
+      (when escaped
+        (error escaped)))))
+
+(defun %keep-escape (condition)
+  "Keep CONDITION, which escaped a callback, for %UV-RUN to signal, and stop
+the loop so uv_run returns."
+  (let ((loop *uv-loop*))
+    (unless (libuv-loop-escaped loop)
+      (setf (libuv-loop-escaped loop) condition))
+    (uv-stop (libuv-loop-ptr loop))))
+
+(defmacro %keeping-escapes (&body body)
+  "Run BODY, a callback's work inside uv_run. A SERIOUS-CONDITION it does not
+handle goes to %KEEP-ESCAPE: nothing unwinds through libuv's C frames, which
+leaves libuv mid-iteration and which Miser refuses (#52)."
+  `(handler-case (progn ,@body)
+     (serious-condition (c) (%keep-escape c))))
 
 (defun %register (loop ptr kind data)
   (setf (gethash (%addr ptr) (libuv-loop-callbacks loop)) (cons kind data))
@@ -111,7 +131,8 @@
    (defer-tail :initform nil :accessor libuv-loop-defer-tail)
    (defer-idle :initform nil :accessor libuv-loop-defer-idle)
    ;; Set by STOP, read and cleared when uv_run returns.
-   (stop-requested :initform nil :accessor libuv-loop-stop-requested-p)))
+   (stop-requested :initform nil :accessor libuv-loop-stop-requested-p)
+   (escaped :initform nil :accessor libuv-loop-escaped)))
 
 (defclass libuv-handle (event-handle)
   ((ptr :initarg :ptr :reader libuv-handle-ptr)
@@ -164,18 +185,19 @@ never run."
         (uv-close ptr (%cb '%uv-close-cb))))))
 
 (defcallback %uv-timer-cb :void ((handle :pointer))
-  (let* ((loop *uv-loop*)
-         (entry (%lookup loop handle)))
-    (when entry
-      (let* ((data (cdr entry))
-             (fn (getf data :fn))
-             (eh (getf data :event-handle)))
-        (uv-timer-stop handle)
-        (unwind-protect
-             (when (and fn eh (not (event-handle-canceled-p eh)))
-               (handler-case (funcall fn)
-                 (error (e) (warn "timer callback error: ~A" e))))
-          (%close-handle loop handle))))))
+  (%keeping-escapes
+   (let* ((loop *uv-loop*)
+          (entry (%lookup loop handle)))
+     (when entry
+       (let* ((data (cdr entry))
+              (fn (getf data :fn))
+              (eh (getf data :event-handle)))
+         (uv-timer-stop handle)
+         (unwind-protect
+              (when (and fn eh (not (event-handle-canceled-p eh)))
+                (handler-case (funcall fn)
+                  (error (e) (warn "timer callback error: ~A" e))))
+           (%close-handle loop handle)))))))
 
 (defun %defer-enqueue (loop entry)
   (let ((cell (list entry)))
@@ -194,58 +216,61 @@ never run."
   ;; #42: one idle handle per loop runs the entries queued when it fires, in
   ;; order; an entry deferred meanwhile waits for the next loop iteration
   ;; (asyncio call_soon). A non-local exit puts the entries not run back.
-  (let* ((loop *uv-loop*)
-         (batch (and loop (%defer-take-all loop))))
-    (unwind-protect
-         (loop while batch
-               do (destructuring-bind (eh . fn) (pop batch)
-                    (unless (event-handle-canceled-p eh)
-                      (handler-case (funcall fn)
-                        (error (e) (warn "idle callback error: ~A" e))))))
-      (when loop
-        (when batch
-          (setf (cdr (last batch)) (libuv-loop-defer-queue loop)
-                (libuv-loop-defer-queue loop) batch)
-          (unless (libuv-loop-defer-tail loop)
-            (setf (libuv-loop-defer-tail loop) (last batch))))
-        (unless (or (libuv-loop-defer-queue loop) (%closing-p loop handle))
-          (uv-idle-stop handle))))))
+  (%keeping-escapes
+   (let* ((loop *uv-loop*)
+          (batch (and loop (%defer-take-all loop))))
+     (unwind-protect
+          (loop while batch
+                do (destructuring-bind (eh . fn) (pop batch)
+                     (unless (event-handle-canceled-p eh)
+                       (handler-case (funcall fn)
+                         (error (e) (warn "idle callback error: ~A" e))))))
+       (when loop
+         (when batch
+           (setf (cdr (last batch)) (libuv-loop-defer-queue loop)
+                 (libuv-loop-defer-queue loop) batch)
+           (unless (libuv-loop-defer-tail loop)
+             (setf (libuv-loop-defer-tail loop) (last batch))))
+         (unless (or (libuv-loop-defer-queue loop) (%closing-p loop handle))
+           (uv-idle-stop handle)))))))
 
 (defcallback %uv-async-cb :void ((handle :pointer))
-  (let* ((loop *uv-loop*)
-         (entry (%lookup loop handle)))
-    (when entry
-      (dolist (fn (nreverse (%steal-wake-queue loop)))
-        (handler-case (funcall fn)
-          (error (e)
-            (warn "wake callback error: ~A" e))))
-      ;; #39: queue drained; a default RUN may go idle again. A wake pushed
-      ;; meanwhile is caught by RUN's check after uv_run returns.
-      (when (and (libuv-loop-wake-ref-p loop)
-                 (not (%wake-queue-pending-p loop)))
-        (setf (libuv-loop-wake-ref-p loop) nil)
-        (uv-unref handle)))))
+  (%keeping-escapes
+   (let* ((loop *uv-loop*)
+          (entry (%lookup loop handle)))
+     (when entry
+       (dolist (fn (nreverse (%steal-wake-queue loop)))
+         (handler-case (funcall fn)
+           (error (e)
+             (warn "wake callback error: ~A" e))))
+       ;; #39: queue drained; a default RUN may go idle again. A wake pushed
+       ;; meanwhile is caught by RUN's check after uv_run returns.
+       (when (and (libuv-loop-wake-ref-p loop)
+                  (not (%wake-queue-pending-p loop)))
+         (setf (libuv-loop-wake-ref-p loop) nil)
+         (uv-unref handle))))))
 
 (defcallback %uv-poll-cb :void ((handle :pointer) (status :int) (events :int))
   ;; event-protocol IO callback contract: (STATUS &optional CODE). Success is
   ;; (:OK); a failed poll (STATUS < 0, a UV_E* code; on Unix POLLERR arrives
   ;; as UV_EBADF and libuv has already stopped the poll) is (:ERROR STATUS).
   (declare (ignore events))
-  (let* ((loop *uv-loop*)
-         (entry (%lookup loop handle)))
-    (when entry
-      (let* ((data (cdr entry))
-             (fn (getf data :fn))
-             (eh (getf data :event-handle)))
-        (when (and fn eh (not (event-handle-canceled-p eh)))
-          (handler-case
-              (if (minusp status)
-                  (funcall fn :error status)
-                  (funcall fn :ok))
-            (error (e)
-              ;; The loop keeps running, so the callback's owner learns
-              ;; nothing: name the status so a lost poll error is findable.
-              (warn "poll callback error (uv status ~D): ~A" status e))))))))
+  (%keeping-escapes
+   (let* ((loop *uv-loop*)
+          (entry (%lookup loop handle)))
+     (when entry
+       (let* ((data (cdr entry))
+              (fn (getf data :fn))
+              (eh (getf data :event-handle)))
+         (when (and fn eh (not (event-handle-canceled-p eh)))
+           (handler-case
+               (if (minusp status)
+                   (funcall fn :error status)
+                   (funcall fn :ok))
+             (error (e)
+               ;; The loop keeps running, so the callback's owner learns
+               ;; nothing: name the status so a lost poll error is findable.
+               (warn "poll callback error (uv status ~D): ~A" status e)))))))))
 
 (defmethod make-event-loop ((backend libuv-backend) &key)
   (let* ((loop-ptr (foreign-alloc :uint8 :count (uv-loop-size)))

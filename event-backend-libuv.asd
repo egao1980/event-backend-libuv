@@ -6,7 +6,7 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.13"
+  :version "0.2.14"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -72,7 +72,8 @@
                ;; SUBMIT to a closed loop signals (#40)
                (:file "wake-test")
                ;; 0.2.8: DEFER runs in the order deferred (#42)
-               (:file "defer-test"))
+               (:file "defer-test")
+               (:file "escape-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :event-backend-libuv/tests :run-conformance)
                       (error "event-protocol/conformance failed against libuv"))
