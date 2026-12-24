@@ -59,7 +59,7 @@
                           :files (("grovel/windows-amd64/grovel.cffi.lisp" . "grovel.cffi.lisp")))))))))
 
 (defsystem "event-backend-libuv/tests"
-  :depends-on ("event-backend-libuv" "event-protocol/conformance" "concurrency-protocol" "rove")
+  :depends-on ("event-backend-libuv" "event-protocol/conformance" "concurrency-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
