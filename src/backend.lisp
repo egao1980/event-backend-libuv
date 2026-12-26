@@ -80,9 +80,8 @@ leaves libuv mid-iteration and which Miser refuses (#52)."
 
 (defun %work-pending-p (loop)
   "True while a SUBMIT task of LOOP is not finished or a WAKE-CALL callback is
-queued. The count is read first: a task queues its callback, then leaves the
-count."
-  (or (plusp (stack-atomic:atomic-integer-value (%submitted loop)))
+queued. In this order: a task queues its callback, then stops counting."
+  (or (submitted-work-p loop)
       (%wake-queue-pending-p loop)))
 
 (defun %abort-handle (loop ptr)
@@ -116,8 +115,6 @@ count."
   ((ptr :initarg :ptr :reader libuv-loop-ptr)
    (async :initarg :async :reader libuv-loop-async)
    (wake-queue :initform (stack-atomic:make-atomic-reference :value '()) :reader %wake-queue)
-   ;; #55: SUBMIT tasks not finished yet; a default RUN waits for them.
-   (submitted :initform (stack-atomic:make-atomic-integer) :reader %submitted)
    ;; #31: handle address -> (kind . plist), and handles in uv_close. Owned
    ;; by the thread driving the loop.
    (callbacks :initform (make-hash-table :test #'eql) :reader libuv-loop-callbacks)
@@ -131,8 +128,8 @@ count."
    (state-lock :initform (stack-concurrency:make-lock :name "libuv-loop state") :reader libuv-loop-state-lock)
    (submit-pool :initform nil :accessor libuv-loop-submit-pool)
    ;; #39: a default RUN refs the (normally unref'd) wake handle while
-   ;; wake callbacks are queued; the async callback drops the ref once the
-   ;; queue is empty. Loop thread only.
+   ;; wake callbacks are queued or submitted work is unfinished; the async
+   ;; callback drops the ref once neither is. Loop thread only.
    (wake-ref :initform nil :accessor libuv-loop-wake-ref-p)
    ;; #42: DEFER's FIFO, (handle . function) entries oldest first, drained by
    ;; one idle handle per loop (DEFER-IDLE, made on first use). Loop thread only.

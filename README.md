@@ -64,7 +64,9 @@ work: it returns only once they have run, or on `stop` (0.2.7,
 `submit` counts too, until its thunk has finished and its callback has run
 (0.2.15, [#55](https://github.com/egao1980/event-backend-libuv/issues/55)). A
 thunk that never returns therefore keeps a default `run` going, and so does an
-`:executor` that drops a task it took. A long-lived
+`:executor` that drops a task it took. The count is event-protocol's
+`submitted-work-p`; a task counts once, also when its `:executor` signals after
+running it (0.2.16, [#57](https://github.com/egao1980/event-backend-libuv/issues/57)). A long-lived
 loop shared by many threads runs with `:stop-when-idle nil` and takes work by
 `wake-call`.
 
