@@ -60,7 +60,11 @@ given loop from one thread at a time; other threads reach it with `wake` /
 
 A default `run` (`:stop-when-idle t`) counts queued `wake-call` callbacks as
 work: it returns only once they have run, or on `stop` (0.2.7,
-[#39](https://github.com/egao1980/event-backend-libuv/issues/39)). A long-lived
+[#39](https://github.com/egao1980/event-backend-libuv/issues/39)). Work given to
+`submit` counts too, until its thunk has finished and its callback has run
+(0.2.15, [#55](https://github.com/egao1980/event-backend-libuv/issues/55)). A
+thunk that never returns therefore keeps a default `run` going, and so does an
+`:executor` that drops a task it took. A long-lived
 loop shared by many threads runs with `:stop-when-idle nil` and takes work by
 `wake-call`.
 

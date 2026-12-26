@@ -78,6 +78,13 @@ leaves libuv mid-iteration and which Miser refuses (#52)."
   "True while a WAKE-CALL callback is queued on LOOP."
   (not (null (stack-atomic:atomic-reference-value (%wake-queue loop)))))
 
+(defun %work-pending-p (loop)
+  "True while a SUBMIT task of LOOP is not finished or a WAKE-CALL callback is
+queued. The count is read first: a task queues its callback, then leaves the
+count."
+  (or (plusp (stack-atomic:atomic-integer-value (%submitted loop)))
+      (%wake-queue-pending-p loop)))
+
 (defun %abort-handle (loop ptr)
   "Undo a half-made handle PTR of LOOP (its init or start failed)."
   (when (and (pointerp ptr) (not (null-pointer-p ptr)))
@@ -109,6 +116,8 @@ leaves libuv mid-iteration and which Miser refuses (#52)."
   ((ptr :initarg :ptr :reader libuv-loop-ptr)
    (async :initarg :async :reader libuv-loop-async)
    (wake-queue :initform (stack-atomic:make-atomic-reference :value '()) :reader %wake-queue)
+   ;; #55: SUBMIT tasks not finished yet; a default RUN waits for them.
+   (submitted :initform (stack-atomic:make-atomic-integer) :reader %submitted)
    ;; #31: handle address -> (kind . plist), and handles in uv_close. Owned
    ;; by the thread driving the loop.
    (callbacks :initform (make-hash-table :test #'eql) :reader libuv-loop-callbacks)
@@ -246,7 +255,7 @@ never run."
        ;; #39: queue drained; a default RUN may go idle again. A wake pushed
        ;; meanwhile is caught by RUN's check after uv_run returns.
        (when (and (libuv-loop-wake-ref-p loop)
-                  (not (%wake-queue-pending-p loop)))
+                  (not (%work-pending-p loop)))
          (setf (libuv-loop-wake-ref-p loop) nil)
          (uv-unref handle))))))
 
@@ -306,24 +315,25 @@ never run."
 
 (defmethod run ((backend libuv-backend) (loop libuv-loop) &key (stop-when-idle t))
   "STOP-WHEN-IDLE (default): return when no timer, idle or poll handle is
-left and no WAKE-CALL callback is queued (#39), or on STOP. NIL: run until
-STOP; the wake handle keeps the loop alive."
+left, no WAKE-CALL callback is queued (#39) and every SUBMIT task has finished
+(#55), or on STOP. NIL: run until STOP; the wake handle keeps the loop alive."
   (%assert-loop-open loop)
   (with-event-loop-var (loop)
     (let ((ptr (libuv-loop-ptr loop))
           (async (libuv-loop-async loop)))
       (if stop-when-idle
           ;; The wake handle is unref'd, so libuv alone would call a loop
-          ;; with only queued wake callbacks idle. Ref it while any are
-          ;; queued; re-check after uv_run for a wake that raced its return.
+          ;; with only queued wake callbacks or submitted work idle. Ref it
+          ;; while there are any; re-check after uv_run for one that raced
+          ;; its return.
           (unwind-protect
                (loop
-                 (when (and (%wake-queue-pending-p loop)
+                 (when (and (%work-pending-p loop)
                             (not (libuv-loop-wake-ref-p loop)))
                    (setf (libuv-loop-wake-ref-p loop) t)
                    (uv-ref async))
                  (when (or (%uv-run-default loop ptr)
-                           (not (%wake-queue-pending-p loop)))
+                           (not (%work-pending-p loop)))
                    (return)))
             (when (libuv-loop-wake-ref-p loop)
               (setf (libuv-loop-wake-ref-p loop) nil)

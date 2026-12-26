@@ -28,6 +28,72 @@
            (ok (eq got :done) "the completion callback runs"))
       (close-event-loop eb el))))
 
+;;; #55: a default RUN returned while a worker still ran the thunk, so the
+;;; callback never ran.
+
+(defun %run-seconds (eb el)
+  "RUN with its defaults. → the seconds it took."
+  (let ((start (get-internal-real-time)))
+    (run eb el)
+    (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+
+(deftest a-default-run-waits-for-submitted-work
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (got '()))
+    (flet ((note (v) (push v got)))
+      (unwind-protect
+           (progn
+             (submit eb el (lambda () (sleep 0.2) :value) :callback #'note)
+             (run eb el)
+             (ok (equal '(:value) got) "the callback ran")
+             (submit eb el (lambda () (sleep 0.1) (error "no"))
+                     :error-callback (lambda (e) (note (princ-to-string e))))
+             (run eb el)
+             (ok (equal "no" (first got)) "the error callback ran")
+             (submit eb el (lambda () (sleep 0.1) 1)
+                     :callback (lambda (v)
+                                 (note v)
+                                 (submit eb el (lambda () (sleep 0.1) 2) :callback #'note)))
+             (run eb el)
+             (ok (equal '(2 1) (subseq got 0 (min 2 (length got))))
+                 "work submitted from a callback counts too")
+             (dotimes (i 20)
+               (submit eb el (lambda () (sleep 0.01) :many) :callback #'note))
+             (run eb el)
+             (ok (= 20 (count :many got)) "every one of 20")
+             (ok (< (%run-seconds eb el) 0.1) "with nothing left, RUN returns at once"))
+        (close-event-loop eb el)))))
+
+(deftest submitted-work-without-a-callback-ends-the-run
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (ran nil))
+    (unwind-protect
+         (progn
+           (submit eb el (lambda () (sleep 0.1) (setf ran t)))
+           (ok (< (%run-seconds eb el) 5) "RUN returns")
+           (ok ran "after the thunk")
+           (ok (signals (submit eb el (lambda ()) :executor (lambda (task)
+                                                              (declare (ignore task))
+                                                              (error "full")))))
+           (ok (< (%run-seconds eb el) 0.1) "a task the executor refused is not waited for"))
+      (close-event-loop eb el))))
+
+(deftest stop-does-not-wait-for-submitted-work
+  (let* ((eb (make-libuv-backend))
+         (el (make-event-loop eb))
+         (got nil))
+    (unwind-protect
+         (progn
+           (submit eb el (lambda () (sleep 0.5) :late) :callback (lambda (v) (setf got v)))
+           (sleep* eb el 0.05 :callback (lambda () (stop eb el)))
+           (ok (< (%run-seconds eb el) 0.4) "STOP ends the run")
+           (ok (null got))
+           (run eb el)
+           (ok (eq :late got) "the next run delivers it"))
+      (close-event-loop eb el))))
+
 (deftest wake-from-another-thread-while-run-is-active
   (let* ((eb (make-libuv-backend))
          (el (make-event-loop eb))
