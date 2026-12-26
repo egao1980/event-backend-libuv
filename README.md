@@ -58,6 +58,10 @@ Handle entries live on the loop object, not in process-global tables. Drive a
 given loop from one thread at a time; other threads reach it with `wake` /
 `wake-call`.
 
+`wake-call` signals `event-loop-error` only when it did not queue the function
+(0.2.17, [#59](https://github.com/egao1980/event-backend-libuv/issues/59)): after
+the error the function will not run.
+
 A default `run` (`:stop-when-idle t`) counts queued `wake-call` callbacks as
 work: it returns only once they have run, or on `stop` (0.2.7,
 [#39](https://github.com/egao1980/event-backend-libuv/issues/39)). Work given to
