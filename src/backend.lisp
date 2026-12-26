@@ -459,18 +459,26 @@ left, no WAKE-CALL callback is queued (#39) and every SUBMIT task has finished
         (%check (uv-poll-start ptr events (%cb '%uv-poll-cb)) "uv_poll_start"))
     handle))
 
+(defun %send-wake (loop)
+  "uv_async_send to LOOP, which is open. Call with STATE-LOCK held."
+  (%check (uv-async-send (libuv-loop-async loop)) "uv_async_send"))
+
 (defmethod wake ((backend libuv-backend) (loop libuv-loop))
   "Thread-safe. Signals EVENT-LOOP-ERROR once LOOP is closing or closed."
   (stack-concurrency:with-lock ((libuv-loop-state-lock loop))
     (%assert-loop-open loop)
-    (%check (uv-async-send (libuv-loop-async loop)) "uv_async_send"))
+    (%send-wake loop))
   loop)
 
 (defmethod wake-call ((backend libuv-backend) (loop libuv-loop) function)
-  "Enqueue FUNCTION on LOOP and wake it (thread-safe)."
-  (%assert-loop-open loop)
-  (%push-wake-queue loop function)
-  (wake backend loop)
+  "Enqueue FUNCTION on LOOP and wake it (thread-safe). Signals EVENT-LOOP-ERROR
+only when FUNCTION was not queued."
+  ;; #59: queue and send under the lock CLOSE-LOOP takes first. An awake loop
+  ;; can run FUNCTION before the send; its close then waits for the send.
+  (stack-concurrency:with-lock ((libuv-loop-state-lock loop))
+    (%assert-loop-open loop)
+    (%push-wake-queue loop function)
+    (%send-wake loop))
   loop)
 
 (defun %loop-event-handles (loop)
