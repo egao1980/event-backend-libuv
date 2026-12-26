@@ -16,32 +16,16 @@ follows it, are dropped: nobody is left to deliver to."
         (unless (%loop-shut-p loop)
           (error e))))))
 
-(defun %finish-submitted (loop)
-  "A task of LOOP is done. The last one wakes a default RUN, which may be idle now."
-  (when (zerop (stack-atomic:atomic-integer-decf (%submitted loop)))
-    (handler-case (wake (event-loop-backend loop) loop)
-      (event-loop-error () nil))))        ; closed meanwhile
+; closed meanwhile
 
 (defmethod submit ((backend libuv-backend) (loop libuv-loop) thunk
                    &key callback error-callback executor)
   "#40: signals EVENT-LOOP-ERROR once LOOP is closing or closed, before any
-pool is made or EXECUTOR is called. #55: a default RUN waits until the task has
-finished, so an EXECUTOR must run every task it takes."
+pool is made or EXECUTOR is called. The next method counts the task (#55, #57)."
   (%assert-loop-open loop)
   (let ((run (or executor (executor-runner (%ensure-submit-pool loop)))))
     (call-next-method backend loop thunk
                       :callback callback
                       :error-callback error-callback
-                      :executor
-                      (lambda (task)
-                        (let ((taken nil))
-                          (stack-atomic:atomic-integer-incf (%submitted loop))
-                          (unwind-protect
-                               (progn
-                                 (funcall run
-                                          (lambda ()
-                                            (unwind-protect (%unless-loop-closed loop task)
-                                              (%finish-submitted loop))))
-                                 (setf taken t))
-                            (unless taken ; EXECUTOR refused it
-                              (%finish-submitted loop))))))))
+                      :executor (lambda (task)
+                                  (funcall run (lambda () (%unless-loop-closed loop task)))))))
