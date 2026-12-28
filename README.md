@@ -37,7 +37,7 @@ Conformance suite is shared (`event-protocol/conformance`); this repo sets the b
   cancel the handle and close the fd.
 
 An error signalled from a callback is caught and turned into a warning so the loop
-keeps running. A callback that takes only one argument therefore loses the poll
+keeps running. Any other serious condition comes out of `run`. A callback that takes only one argument therefore loses the poll
 error, and its owner never completes
 ([http-backend-async#62](https://github.com/egao1980/http-backend-async/issues/62)).
 
@@ -55,8 +55,14 @@ does; one deferred from a callback runs on the next loop iteration (0.2.8,
 One loop per thread; any number of threads may each run their own loop at
 once (0.2.6, [#31](https://github.com/egao1980/event-backend-libuv/issues/31)).
 Handle entries live on the loop object, not in process-global tables. Drive a
-given loop from one thread at a time; other threads reach it with `wake` /
-`wake-call`.
+given loop from one thread at a time; other threads reach it with `wake`,
+`wake-call`, `submit`, `stop` and `close-event-loop`.
+
+`close-event-loop` works from any thread and in a callback (0.3.0,
+[#62](https://github.com/egao1980/event-backend-libuv/issues/62)): a loop that is in
+`run` ends that `run`, which frees it. `stop` from another thread wakes a blocked
+loop (0.3.0, [#63](https://github.com/egao1980/event-backend-libuv/issues/63)). The
+rules are event-protocol's, [which thread may do what](https://github.com/egao1980/event-protocol#which-thread-may-do-what).
 
 `wake-call` signals `event-loop-error` only when it did not queue the function
 (0.2.17, [#59](https://github.com/egao1980/event-backend-libuv/issues/59)): after
@@ -69,7 +75,7 @@ work: it returns only once they have run, or on `stop` (0.2.7,
 (0.2.15, [#55](https://github.com/egao1980/event-backend-libuv/issues/55)). A
 thunk that never returns therefore keeps a default `run` going, and so does an
 `:executor` that drops a task it took. The count is event-protocol's
-`submitted-work-p`; a task counts once, also when its `:executor` signals after
+`event-loop-work-pending-p`; a task counts once, also when its `:executor` signals after
 running it (0.2.16, [#57](https://github.com/egao1980/event-backend-libuv/issues/57)). A long-lived
 loop shared by many threads runs with `:stop-when-idle nil` and takes work by
 `wake-call`.
