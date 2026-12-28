@@ -7,7 +7,6 @@
   (:export #:libuv-backend
            #:make-libuv-backend
            #:wake-call
-           #:close-loop
            #:libuv-loop
            #:libuv-handle
            #:+uv-run-default+

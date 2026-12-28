@@ -6,13 +6,12 @@
     nil)
 
 (defsystem "event-backend-libuv"
-  :version "0.2.17"
+  :version "0.3.0"
   :description "libuv backend for event-protocol (default; Windows/linux/darwin)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel" "asdf-native")
-  :depends-on ("cffi" (:version "concurrency-protocol" "0.1.0") (:version "event-protocol" "0.9.1") "cl-stack-executors"
-               (:version "atomic-protocol" "0.2.0"))
+  :depends-on ("cffi" (:version "event-protocol" "0.11.0") "cl-stack-executors")
   :serial t
   :pathname "src"
   ;; Prefer overlay grovel-cache/ (no CC). Local-dev falls back to grovel-file.
@@ -64,16 +63,14 @@
   :serial t
   :components ((:file "package")
                (:file "conformance")
-               ;; 0.2.4: closing with a busy SUBMIT; 0.2.5: wakes racing close (#33)
+               ;; 0.2.5: wakes racing close (#33); 0.3.0: a busy RUN thread (#61)
                (:file "close-test")
                ;; 0.2.6: loops on many threads at once (#31)
                (:file "threads-test")
-               ;; 0.2.7: queued wakes keep a default run going (#39);
-               ;; SUBMIT to a closed loop signals (#40)
+               ;; 0.2.7: queued wakes keep a default run going (#39)
                (:file "wake-test")
                ;; 0.2.8: DEFER runs in the order deferred (#42)
-               (:file "defer-test")
-               (:file "escape-test"))
+               (:file "defer-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :event-backend-libuv/tests :run-conformance)
                       (error "event-protocol/conformance failed against libuv"))
